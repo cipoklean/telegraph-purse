@@ -10,6 +10,8 @@ Mission 09: Personal Agent**.
 - **On-chain proof:** [Evidence table](#evidence-season-ii-testnet) — every row links its Sepolia settlement
 - **Bug report filed with Telegraph:** [reports/telegraph-settlement-report.md](reports/telegraph-settlement-report.md)
 - **Agent policy:** [skills/telegraph-purse/SKILL.md](skills/telegraph-purse/SKILL.md)
+- **Price watch run by Hermes cron (Nov 30):** [reports/watch-evidence-2026-11-30.md](reports/watch-evidence-2026-11-30.md) — two-miner VERIFIED alert delivered by Hermes to Telegram
+- **Testnet only:** every purchase uses Telegraph test USDC on Ethereum Sepolia; no real funds.
 
 ---
 
@@ -32,6 +34,16 @@ person needs before letting an agent spend:
 3. **Receipts** — every purchase, block and failure lands in a local ledger with
    intent, miner, cost, latency, signal hash, Telegraph receipt hash and
    settlement reference.
+
+---
+
+## Partner objectives
+
+| Objective | How this repo meets it |
+|---|---|
+| 19 Native Telegraph Integration | MCP server + Hermes skill + `npm run setup` + OpenClaw config; every live fact is bought through Telegraph, never fetched directly |
+| 20 Independent Agent Task Verification | The opt-in watcher buys a second opinion from a different miner on every significant move (VERIFIED/DISPUTED/UNVERIFIED) and recovers incomplete answers from another miner |
+| 21 Continuous Autonomous Intelligence | Hermes cron can run the watcher on a schedule inside the purse caps; Hermes only wakes and messages the user on a significant move, and `--report` shows spend over time |
 
 ---
 
@@ -66,7 +78,8 @@ and `test/purse.test.ts`:
   name a miner). Auto-routed failures still record the serving miner, which
   feeds its miner-level quarantine for later asks.
 - **Burner wallets only, no schedules installed.** Setup generates a fresh
-  wallet; this repo adds no cron job.
+  wallet; this repo adds no cron job. The price watch is opt-in through
+  `hermes cron`, created only by the operator.
 
 ---
 
@@ -77,10 +90,11 @@ and `test/purse.test.ts`:
 | First Season II paid buy | 2026-11-01 18:13 UTC, BTC $77,848.80, 0.01 USDC, [tx 0xb3d0bd7c…](https://sepolia.etherscan.io/tx/0xb3d0bd7cfa2006bd504a228be96bb31bf59df53066714fed3fa50fcb535917a5) |
 | On-chain settlements from the agent wallet | **36 × 0.01 USDC** to Telegraph's payment contract through Nov 14 |
 | Intents bought by the agent | `CRYPTO_PRICE_USD`, `WEATHER_CHECK_TEMPERATURE`, `WEB_SEARCH_GENERAL`, `DNS_RECORD_LOOKUP_GENERAL`, `FX_NOW_EUR`, `CONTENT_EXTRACTION_GENERAL`, `CHAT_COMPLETION_GENERAL` |
+| Price watch (Nov 30) | Hermes cron ran the watcher: baseline, then a +0.06% move VERIFIED by two miners (#32005, #190069) within 0.02%, alert delivered by Hermes to Telegram; 3 asks, $0.03, all in epoch 86 — [rows](#price-watch-nov-30) |
 | Escrow rail (default since Nov 18) | Live asks settled in epochs 12, 36 and 37, ~400–1,200 ms, no facilitator — [rows](#escrow-rail-nov-1822) |
 | Failure handling | 8 failed-but-settled asks found, recorded as `failed_paid`, credited back to escrow (0.08 USDC) and [reported](reports/telegraph-settlement-report.md). 3 more web searches (miner 302, Nov 18 19:48 UTC) are recorded as `failed_paid` in the ledger but show no Sepolia transfer, so the purse's lifetime total may over-count them by 0.03 USDC |
-| Agent | Hermes v0.22 on an Oracle Cloud ARM VM, purse as an MCP server |
-| Tests | 50 offline tests + typecheck in GitHub Actions; no wallet or network needed |
+| Agent | Hermes v0.22 (v0.23.3 for the price watch) on an Oracle Cloud ARM VM, purse as an MCP server |
+| Tests | 70 offline tests + typecheck in GitHub Actions; no wallet or network needed |
 
 ---
 
@@ -140,8 +154,13 @@ Ethereum Sepolia  test USDC settlement (tx hash, or epoch + Merkle proof)
 | `src/probe.ts` | `npm run probe`: free smoke test, no spend |
 | `skills/telegraph-purse/SKILL.md` | Hermes skill: when to buy, when not to, how to report |
 | `scripts/morning_brief.js` | Optional CLI: three live facts in one run |
+| `scripts/watcher.js` | Opt-in price watch: one tick, cross-miner verification, offline spend report |
+| `scripts/hermes/telegraph-watch.sh` | Hermes cron wrapper for one watch tick; copied by the operator, never installed |
+| `scripts/hermes/watch-prompt.txt` | Hermes cron prompt: report alerts exactly, stay silent on quiet ticks |
+| `test/watcher.test.ts` | Offline watcher tests: parsing, state machine, verification, notifications and report |
 | `reports/telegraph-settlement-report.md` | Settled-on-failure and chain-mismatch report for Telegraph |
-| `test/` | Offline tests for caps, ledger, rails and the brief |
+| `reports/watch-evidence-2026-11-30.md` | Price watch run by Hermes cron: tick output, delivered alert, block proofs, spend report |
+| `test/` | Offline tests for caps, ledger, rails, the brief and the watcher |
 
 ---
 
@@ -154,7 +173,7 @@ Requires Node 20+.
 ```bash
 git clone https://github.com/cipoklean/telegraph-purse.git && cd telegraph-purse
 npm ci
-npm test        # offline: caps, ledger, rails, brief
+npm test        # offline: caps, ledger, rails, brief, watcher
 npm run probe   # free: live intents and price quotes from the node, no spend
 ```
 
@@ -192,6 +211,76 @@ A failed leg prints `FAILED` with the reason, never a made-up answer. Exit code
 `0` all answered, `1` a leg failed, `2` bad arguments. Nothing is scheduled by
 this repo; if you put it on a timer, set the caps first, since a scheduled run
 buys with nobody watching.
+
+### Use it from OpenClaw
+
+OpenClaw can run the same stdio MCP server. This path is provided for
+compatibility but was not tested on our VM, because OpenClaw is not installed
+there. Use OpenClaw's documented `mcp.servers` block in
+`~/.openclaw/openclaw.json`; dotenv honours `DOTENV_CONFIG_PATH`, so no working
+directory is needed:
+
+```json5
+{
+  mcp: {
+    servers: {
+      purse: {
+        command: "node",
+        args: ["/absolute/path/to/telegraph-purse/dist/index.js"],
+        env: { DOTENV_CONFIG_PATH: "/absolute/path/to/telegraph-purse/.env" },
+      },
+    },
+  },
+}
+```
+
+Then run `openclaw gateway restart` and `openclaw mcp list`; expect `purse` with
+7 tools.
+
+## Price Watch (Hermes cron, opt-in, testnet)
+
+The watcher watches one crypto symbol without turning the agent into a trading
+bot. One invocation is one tick:
+
+- buys the live price once through the purse, auto-routed;
+- compares it with the saved reference and stays quiet below the threshold;
+- on a significant move, buys a second opinion from a different miner and marks
+  it VERIFIED, DISPUTED or UNVERIFIED;
+- recovers one missing or failed first answer from another miner, then stops.
+
+A quiet tick costs about $0.01, an alert about $0.02, and the hard maximum is 3
+asks ($0.03) per tick. Those are purse asks, so they are inside
+`PURSE_DAILY_CAP_USD` and `PURSE_WINDOW_CAP_USD` and write the same ledger. For
+the caps to see this spend, `PURSE_LEDGER` in `.env` must match the ledger in
+your Hermes `purse:` entry.
+
+```bash
+npm run build
+node scripts/watcher.js --dry-run                 # plan only; no dist import, wallet or request
+node scripts/watcher.js --symbol BTC --threshold 1
+node scripts/watcher.js --report --days 7          # free, offline ledger report
+node scripts/watcher.js --webhook discord,telegram # notifications need the env vars below
+```
+
+Webhook secrets are read only from `.env`/the environment, never from command
+line arguments: `PURSE_DISCORD_WEBHOOK_URL`, `PURSE_TELEGRAM_BOT_TOKEN` and
+`PURSE_TELEGRAM_CHAT_ID`.
+
+Hermes setup:
+
+```bash
+npm run build
+cp scripts/hermes/telegraph-watch.sh ~/.hermes/scripts/ && chmod +x ~/.hermes/scripts/telegraph-watch.sh
+hermes cron create "every 2h" "$(cat scripts/hermes/watch-prompt.txt)" \
+  --name telegraph-watch --script telegraph-watch.sh --deliver telegram
+hermes cron list
+```
+
+Pause or remove it with `hermes cron pause telegraph-watch` or
+`hermes cron remove telegraph-watch`. Watch state lives at
+`~/.telegraph-purse/watch-state.json` by default. A quiet tick ends with
+`{"wakeAgent": false}`, so Hermes skips the LLM and sends nothing. This repo
+schedules nothing; the job exists only if you create it.
 
 ---
 
@@ -281,6 +370,20 @@ lands after the epoch closes at `GET /v1/blocks/{epoch}/deliveries/{receipt_hash
 | 2026-11-22 10:23:48 | `CRYPTO_PRICE_USD` BTC — Hermes-driven | 9002 | 0.01 USDC | 37 | 0x01f2f6be… |
 | 2026-11-22 10:24:34 | `WEATHER_CHECK_TEMPERATURE` Accra — Hermes-driven | 20260828 | 0.01 USDC | 37 | 0xd2765f43… |
 
+### Price watch (Nov 30)
+
+Run by Hermes cron through `scripts/hermes/telegraph-watch.sh`. The second tick
+used `--threshold 0.001` so a real small move would trigger the two-miner check;
+Hermes sent the resulting alert to Telegram. All three receipts are in the epoch
+86 block with a Merkle proof. Full output, the delivered message and the spend
+report: [reports/watch-evidence-2026-11-30.md](reports/watch-evidence-2026-11-30.md).
+
+| Time (UTC) | Tick | Miner | Answer | Cost | Epoch | Receipt |
+|---|---|---|---|---|---|---|
+| 2026-11-30 12:41:28 | Baseline (wrapper run with a stripped env) | 32005 Bitstamp | BTC $59,313.88 | 0.01 USDC | 86 | 0x77bab0b0… |
+| 2026-11-30 12:43:26 | Hermes cron tick, primary: +0.06% move | 32005 Bitstamp | BTC $59,348.74 | 0.01 USDC | 86 | 0x10a5e1c1… |
+| 2026-11-30 12:43:37 | Hermes cron tick, second opinion: VERIFIED (0.02% apart) | 190069 Cp Coinbase | BTC $59,335.50 | 0.01 USDC | 86 | 0x34face7b… |
+
 ---
 
 ## Network
@@ -300,6 +403,19 @@ is credited to escrow: the wallet's `effectiveBalance` on the payment contract
 held exactly 0.08 USDC on Nov 14, withdrawable. The purse still counts these as
 spend (`failed_paid`), and weather is now pinned to miner 20260821 (Amanat,
 Open-Meteo). Full write-up: [reports/telegraph-settlement-report.md](reports/telegraph-settlement-report.md).
+
+---
+
+## Who pays and recurring revenue
+
+Testnet only: there is no real revenue yet. The payer is the person running the
+agent — retail holders and traders, small-fund analysts, and ops teams who want
+a position watched without staring at charts. Every tick is a paid Telegraph
+request, so demand recurs by design: a 2-hourly BTC watch is 12 quiet ticks,
+about $0.12/day, plus about $0.02 per alert. At today's $0.01 answer price that
+is roughly $4/month, all flowing to miners through Telegraph and capped by the
+purse. A hosted operator could add a flat subscription or a per-verified-alert
+margin on top; that is a proposal, not current revenue.
 
 ---
 
