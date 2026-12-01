@@ -65,6 +65,9 @@ test("parseArgs defaults and = forms match the documented watch", () => {
   assert.equal(o.maxSpread, 0.5);
   assert.deepEqual(o.verifyMiners, watcher.DEFAULT_VERIFY_MINERS);
   assert.equal(o.days, 7);
+  assert.equal(o.cooldown, 0);
+  assert.equal(o.quietHours, null);
+  assert.equal(o.timezone, "UTC");
   assert.deepEqual(o.webhook, []);
 
   const inline = watcher.parseArgs(["--symbol=eth", "--threshold=2.5", "--max-spread=0.7", "--verify-miners=1,2", "--webhook=discord,telegram", "--days=30"]);
@@ -235,6 +238,250 @@ test("a corrupt state file warns and starts a new baseline instead of crashing",
   const tick = await watcher.runTick(opts(state), deps(() => res(100)));
   assert.equal(tick.status, "BASELINE");
   assert.match(watcher.renderTick(tick), /state file unreadable; starting a new baseline/);
+});
+
+
+// ---------------------------------------------------------------------------
+// Notice policy: rejection, quiet hours, release and cooldown
+// ---------------------------------------------------------------------------
+test("REJECTED discards the real Nov 30 bad answer quietly and records both miners", async () => {
+  const state = tempState();
+  await watcher.runTick(opts(state), deps(() => res(58724, "190070", "Coinbase Pro", "0xold")));
+  const calls: any[] = [];
+  const tick = await watcher.runTick(opts(state), deps((input: any) => {
+    calls.push(input);
+    if (!input.miner) return res(70.77, "7311", "Optivis Crypto Price", "0xae65e4a5");
+    if (input.miner === "190069") throw err("failed", "no_compatible_miner");
+    return res(58289, "9107", "CryptoPulse Multi-Source Price", "0xd5b58e27");
+  }));
+
+  assert.equal(tick.status, "REJECTED");
+  assert.equal(tick.verdict, "DISPUTED", "the internal two-miner verdict stays DISPUTED");
+  assert.equal(tick.wake, false);
+  assert.equal(tick.reference.value, 58724);
+  assert.equal(calls.length, 3);
+  const out = watcher.renderTick(tick);
+  assert.match(out, /WATCH REJECTED BTC/);
+  assert.match(out, /miner Optivis Crypto Price #7311 said \$70\.77 \(-99\.88% vs reference \$58,724\.00\)/);
+  assert.match(out, /miner CryptoPulse Multi-Source Price #9107 says \$58,289\.00 \(-0\.74%, under the 1% threshold\)/);
+  assert.ok(!out.includes("WATCH ALERT"));
+  const saved = readState(state).watches["CRYPTO_PRICE_USD:BTC"];
+  const rejected = saved.events.find((e: any) => e.kind === "rejected");
+  assert.equal(rejected.miner_id, "7311");
+  assert.equal(rejected.verifier_miner_id, "9107");
+  assert.deepEqual(rejected.receipt_hashes, ["0xae65e4a5", "0xd5b58e27"]);
+  assert.equal(rejected.price, 70.77);
+  assert.equal(rejected.verifier_price, 58289);
+});
+
+test("DISPUTED still alerts when the verifier also sees a threshold-sized move", async () => {
+  const state = tempState();
+  await watcher.runTick(opts(state, { threshold: 3 }), deps(() => res(100, "190070", "Coinbase Pro", "0xold")));
+  const tick = await watcher.runTick(opts(state, { threshold: 3 }), deps((input: any) => (
+    input.miner ? res(104, input.miner, "Verifier", "0xv") : res(110, "190069", "Cp Coinbase", "0xp")
+  )));
+  assert.equal(tick.status, "ALERT");
+  assert.equal(tick.verdict, "DISPUTED");
+  assert.equal(tick.wake, true);
+  assert.match(watcher.renderTick(tick), /WATCH ALERT DISPUTED/);
+});
+
+test("inQuietHours handles wrapping and non-wrapping boundaries in the named timezone", () => {
+  const quiet = "23:00-07:00";
+  assert.equal(watcher.inQuietHours(Date.parse("2026-11-30T21:59:00Z"), quiet, "Africa/Lagos"), false);
+  assert.equal(watcher.inQuietHours(Date.parse("2026-11-30T22:00:00Z"), quiet, "Africa/Lagos"), true, "start is inclusive");
+  assert.equal(watcher.inQuietHours(Date.parse("2026-12-01T05:59:00Z"), quiet, "Africa/Lagos"), true);
+  assert.equal(watcher.inQuietHours(Date.parse("2026-12-01T06:00:00Z"), quiet, "Africa/Lagos"), false, "end is exclusive");
+
+  assert.equal(watcher.inQuietHours(Date.parse("2026-12-01T07:59:00Z"), "08:00-12:00", "UTC"), false);
+  assert.equal(watcher.inQuietHours(Date.parse("2026-12-01T08:00:00Z"), "08:00-12:00", "UTC"), true);
+  assert.equal(watcher.inQuietHours(Date.parse("2026-12-01T11:59:00Z"), "08:00-12:00", "UTC"), true);
+  assert.equal(watcher.inQuietHours(Date.parse("2026-12-01T12:00:00Z"), "08:00-12:00", "UTC"), false);
+  assert.equal(watcher.inQuietHours(Date.parse("2026-12-01T23:00:00Z"), null, "UTC"), false);
+});
+
+async function verifiedMove(state: string, at: string, extra: Record<string, unknown> = {}) {
+  const calls: any[] = [];
+  const tick = await watcher.runTick(opts(state, extra), {
+    ask: (input: any) => {
+      calls.push(input);
+      return input.miner ? res(102.1, input.miner, "CryptoPulse Multi-Source Price", "0xverify") : res(102, "190069", "Cp Coinbase", "0xprimary");
+    },
+    classify,
+    now: () => new Date(at),
+    nodeUrl: "https://node.example",
+  });
+  return { tick, calls };
+}
+
+test("quiet hours hold a VERIFIED alert while still updating the reference", async () => {
+  const state = tempState();
+  await watcher.runTick(opts(state), deps(() => res(100, "190070", "Coinbase Pro", "0xold")));
+  const { tick } = await verifiedMove(state, "2026-11-30T23:30:00Z", { quietHours: "23:00-07:00", timezone: "UTC" });
+
+  assert.equal(tick.status, "ALERT");
+  assert.equal(tick.notice, "HOLD");
+  assert.equal(tick.wake, false);
+  assert.equal(tick.reference.value, 102, "reference updates independently of the notice decision");
+  const saved = readState(state).watches["CRYPTO_PRICE_USD:BTC"];
+  assert.equal(saved.held.length, 1);
+  assert.equal(saved.held[0].kind, "alert");
+  assert.equal(saved.last_alert.price, 102);
+  const out = watcher.renderTick(tick);
+  assert.match(out, /WATCH HELD VERIFIED \(quiet hours 23:00-07:00 UTC; sent on the first tick after 07:00\)/);
+  assert.ok(!out.includes("WATCH ALERT"));
+});
+
+test("held alerts release on the first non-quiet tick even when the tick itself is quiet NO_ALERT", async () => {
+  const state = tempState();
+  const quiet = { quietHours: "23:00-07:00", timezone: "Africa/Lagos" };
+  await watcher.runTick(opts(state, quiet), deps(() => res(100, "190070", "Coinbase Pro", "0xold")));
+  const heldTick = (await verifiedMove(state, "2026-11-30T23:30:00Z", quiet)).tick;
+  assert.equal(heldTick.notice, "HOLD");
+
+  const tick = await watcher.runTick(opts(state, quiet), {
+    ask: () => res(102.5, "190069", "Cp Coinbase", "0xmorning"),
+    classify,
+    now: () => new Date("2026-12-01T06:05:00Z"),
+    nodeUrl: "https://node.example",
+  });
+
+  assert.equal(tick.status, "NO_ALERT");
+  assert.equal(tick.released.length, 1);
+  assert.equal(tick.wake, true);
+  const out = watcher.renderTick(tick);
+  assert.match(out, /WATCH ALERT HELD/);
+  assert.match(out, /1 alert held during quiet hours 23:00-07:00 Africa\/Lagos/);
+  assert.match(out, /Now: \$102\.50 at 2026-12-01 06:05 UTC/);
+  assert.match(out, /Held 1 of 1 · raised 2026-11-30 23:30 UTC/);
+  assert.match(out, /\[TESTNET\] Telegraph Purse watch · BTC · VERIFIED/);
+  const saved = readState(state).watches["CRYPTO_PRICE_USD:BTC"];
+  assert.equal(saved.held.length, 0);
+  assert.equal(saved.last_alert.ts, "2026-12-01T06:05:00.000Z");
+  assert.match(watcher.renderNotification(tick), /What changed: BTC price moved \+2\.00%/);
+  assert.ok(!watcher.renderNotification(tick).includes("WATCH ALERT HELD"), "the notification body omits the machine tag");
+});
+
+async function sentUnverifiedState(at = "2026-11-30T12:00:00Z") {
+  const state = tempState();
+  await watcher.runTick(opts(state, { threshold: 3 }), deps(() => res(100, "190070", "Coinbase Pro", "0xold")));
+  const tick = await watcher.runTick(opts(state, { threshold: 3, cooldown: 6 }), {
+    ask: (input: any) => {
+      if (!input.miner) return res(110, "190069", "Cp Coinbase", "0xp");
+      throw err("failed", "verifier down");
+    },
+    classify,
+    now: () => new Date(at),
+    nodeUrl: "https://node.example",
+  });
+  assert.equal(tick.notice, "SEND");
+  return state;
+}
+async function repeatUnverified(state: string, price: number, at: string) {
+  return watcher.runTick(opts(state, { threshold: 3, cooldown: 6 }), {
+    ask: (input: any) => {
+      if (!input.miner) return res(price, "190069", "Cp Coinbase", `0xp${price}`);
+      throw err("failed", "verifier down");
+    },
+    classify,
+    now: () => new Date(at),
+    nodeUrl: "https://node.example",
+  });
+}
+
+test("cooldown suppresses repeats inside six hours but not a further threshold move or an expired repeat", async () => {
+  let state = await sentUnverifiedState();
+  let tick = await repeatUnverified(state, 110, "2026-11-30T16:00:00Z");
+  assert.equal(tick.notice, "COOLDOWN");
+  assert.equal(tick.wake, false);
+  assert.match(watcher.renderTick(tick), /WATCH COOLDOWN UNVERIFIED BTC \$110\.00: last alert 2026-11-30 12:00 UTC at \$110\.00, \+0\.00% since \(needs 3% inside the 6h cooldown\)/);
+
+  state = await sentUnverifiedState();
+  tick = await repeatUnverified(state, 114, "2026-11-30T16:00:00Z");
+  assert.equal(tick.notice, "SEND");
+  assert.equal(tick.wake, true);
+
+  state = await sentUnverifiedState();
+  tick = await repeatUnverified(state, 110, "2026-11-30T19:00:00Z");
+  assert.equal(tick.notice, "SEND");
+  assert.equal(tick.wake, true);
+});
+
+test("two identical UNVERIFIED alerts inside quiet hours produce only one held notice", async () => {
+  const state = tempState();
+  const quiet = { threshold: 3, cooldown: 6, quietHours: "23:00-07:00", timezone: "UTC" };
+  await watcher.runTick(opts(state, quiet), deps(() => res(100, "190070", "Coinbase Pro", "0xold")));
+  const ask = (input: any) => {
+    if (!input.miner) return res(110, "190069", "Cp Coinbase", "0xp");
+    throw err("failed", "verifier down");
+  };
+  const first = await watcher.runTick(opts(state, quiet), { ask, classify, now: () => new Date("2026-11-30T23:00:00Z"), nodeUrl: "https://node.example" });
+  const second = await watcher.runTick(opts(state, quiet), { ask, classify, now: () => new Date("2026-12-01T00:30:00Z"), nodeUrl: "https://node.example" });
+  assert.equal(first.notice, "HOLD");
+  assert.equal(second.notice, "COOLDOWN");
+  assert.equal(readState(state).watches["CRYPTO_PRICE_USD:BTC"].held.length, 1);
+});
+
+test("a first failure in quiet hours is held and released the next morning", async () => {
+  const state = tempState();
+  const quiet = { quietHours: "23:00-07:00", timezone: "Africa/Lagos" };
+  const failed = await watcher.runTick(opts(state, quiet), {
+    ask: () => { throw err("failed", "node down"); },
+    classify,
+    now: () => new Date("2026-11-30T23:30:00Z"),
+    nodeUrl: "https://node.example",
+  });
+  assert.equal(failed.status, "FAILED");
+  assert.equal(failed.wake, false);
+  assert.match(watcher.renderTick(failed), /Held for quiet hours 23:00-07:00 Africa\/Lagos\./);
+  assert.equal(readState(state).watches["CRYPTO_PRICE_USD:BTC"].held.length, 1);
+
+  const morning = await watcher.runTick(opts(state, quiet), {
+    ask: () => res(100, "190069", "Cp Coinbase", "0xbase"),
+    classify,
+    now: () => new Date("2026-12-01T06:05:00Z"),
+    nodeUrl: "https://node.example",
+  });
+  assert.equal(morning.status, "BASELINE");
+  assert.equal(morning.released.length, 1);
+  assert.equal(morning.wake, true);
+  assert.match(watcher.renderTick(morning), /WATCH ALERT HELD/);
+  assert.match(watcher.renderNotification(morning), /WATCH FAILED BTC: node down/);
+  assert.equal(readState(state).watches["CRYPTO_PRICE_USD:BTC"].held.length, 0);
+});
+
+test("parseArgs validates cooldown, quiet hours and timezone", () => {
+  assert.throws(() => watcher.parseArgs(["--quiet-hours", "7am-8am"]), /HH:MM-HH:MM/);
+  assert.throws(() => watcher.parseArgs(["--quiet-hours", "07:00-07:00"]), /different start and end/);
+  assert.throws(() => watcher.parseArgs(["--quiet-hours", "25:00-07:00"]), /HH:MM-HH:MM/);
+  assert.throws(() => watcher.parseArgs(["--timezone", "Mars/Olympus"]), /IANA zone/);
+  assert.throws(() => watcher.parseArgs(["--cooldown", "0"]), /positive number/);
+  assert.throws(() => watcher.parseArgs(["--cooldown", "-2"]), /positive number/);
+  const o = watcher.parseArgs(["--cooldown=6", "--quiet-hours=23:00-07:00", "--timezone=Africa/Lagos"]);
+  assert.equal(o.cooldown, 6);
+  assert.equal(o.quietHours, "23:00-07:00");
+  assert.equal(o.timezone, "Africa/Lagos");
+});
+
+test("renderReport counts watch notice events and details rejected answers in the window", () => {
+  const out = watcher.renderReport([], {
+    days: 2,
+    now: new Date("2026-12-01T12:00:00Z"),
+    ledgerPath: "/tmp/ledger.jsonl",
+    caps: { dailyCapUsd: 0.5, windowCapUsd: 0.1, windowMinutes: 10 },
+    watch: {
+      "CRYPTO_PRICE_USD:BTC": {
+        events: [
+          { ts: "2026-11-30T20:58:28Z", kind: "rejected", miner_id: "7311", miner_name: "Optivis Crypto Price", price: 70.77, change_pct: -99.8795, verifier_miner_id: "9107", verifier_miner_name: "CryptoPulse Multi-Source Price", verifier_price: 58289, verifier_change_pct: -0.7414, receipt_hashes: ["0xae65e4a5", "0xd5b58e27"] },
+          { ts: "2026-11-30T23:30:00Z", kind: "held", verdict: "VERIFIED", price: 102 },
+          { ts: "2026-12-01T06:05:00Z", kind: "released", count: 1 },
+          { ts: "2026-11-20T06:05:00Z", kind: "sent", verdict: "UNVERIFIED", price: 100 },
+        ],
+      },
+    },
+  });
+  assert.match(out, /Watch notices: 0 sent, 1 held, 1 released, 0 cooldown, 1 rejected/);
+  assert.match(out, /- Rejected 2026-11-30 20:58 UTC: miner Optivis Crypto Price #7311 said \$70\.77 \(-99\.88%\), second miner CryptoPulse Multi-Source Price #9107 said \$58,289\.00 \(-0\.74%\); receipts 0xae65e4a5, 0xd5b58e27/);
 });
 
 test("discord notification posts the exact payload shape with mentions disabled", async () => {

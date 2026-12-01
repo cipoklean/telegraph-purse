@@ -26,6 +26,10 @@ export const config = {
   // until the window passes. 0 turns quarantine off.
   quarantineFails: num(process.env.PURSE_QUARANTINE_FAILS, 2),
   quarantineMinutes: num(process.env.PURSE_QUARANTINE_MINUTES, 60),
+  // intent=minerId pairs for miners that answered wrongly. Unlike pinMiners an intent may repeat.
+  quarantineMiners: (process.env.PURSE_QUARANTINE_MINERS || "").split(",")
+    .map((s) => s.split("=").map((x) => x.trim())).filter((kv) => kv.length === 2 && kv[0] && kv[1])
+    .reduce((acc, [intent, miner]) => ({ ...acc, [intent]: [...(acc[intent] || []), miner] }), {} as Record<string, string[]>),
   ledgerPath: process.env.PURSE_LEDGER || path.join(os.homedir(), ".telegraph-purse", "ledger.jsonl"),
   // Payment rail: "escrow" (default; x402 fallback when the node declines it),
   // "x402" (per-call on-chain settlement), or "escrow-only" (no fallback).

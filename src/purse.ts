@@ -19,6 +19,9 @@ export class QuarantineError extends BudgetError {}
 
 /** Why this ask must be skipped because its miner (or its auto-route) keeps failing after payment, or null. */
 function quarantineReason(i: AskInput, miner: string | undefined): string | null {
+  if (miner && i.intent && config.quarantineMiners[i.intent]?.includes(miner)) {
+    return `miner ${miner} is quarantined for ${i.intent} by PURSE_QUARANTINE_MINERS because it answered wrongly; ask without this miner or name another one with \`miner\``;
+  }
   if (config.quarantineFails <= 0) return null;
   if (!miner && !i.intent) return null; // a plain query has no target to quarantine until it is routed
   const windowMs = config.quarantineMinutes * 60_000;
@@ -326,6 +329,12 @@ async function buy(i: AskInput) {
     tx_hash: receipt?.tx_hash || settle?.transaction, epoch_id: receipt?.epoch_id,
     rail: receipt?.rail, settlement: receipt?.settlement,
   };
+  if (entry.intent && entry.miner_id && config.quarantineMiners[entry.intent]?.includes(entry.miner_id)) {
+    const reason = `$${entry.cost_usd} was paid but miner ${entry.miner_id} is quarantined for ${entry.intent} by PURSE_QUARANTINE_MINERS, so its answer was discarded`;
+    signedUsd = null;
+    record({ ...entry, status: "failed_paid", reason });
+    throw new PaidFailureError(reason);
+  }
   record(entry);
   signedUsd = null;
   return { result: data.result, routing: data.routing, receipt: entry };

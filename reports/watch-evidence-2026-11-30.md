@@ -103,6 +103,84 @@ After the evidence run, the opt-in job was created on this VM:
 (BTC, 1% threshold). Quiet ticks end with `{"wakeAgent": false}`, so Hermes runs
 no LLM and sends nothing.
 
+On Dec 1 it was changed to every 4 hours with a 3% threshold, a 6-hour cooldown
+and quiet hours 23:00-07:00 WAT, after the 1% threshold proved too noisy
+(section 7):
+`hermes cron edit <id> --schedule "0 3,7,11,15,19,23 * * *" --timezone Africa/Lagos`
+with the wrapper flags `--threshold 3 --cooldown 6 --quiet-hours 23:00-07:00 --timezone Africa/Lagos`.
+Ticks land at 03, 07, 11, 15, 19 and 23 WAT; alerts raised at 23:00 or 03:00
+are held and sent by the 07:00 tick.
+
 Not shown here: Discord/Telegram `--webhook` delivery from the watcher itself.
 It is covered by offline tests; a live webhook run needs the operator's own
 `PURSE_DISCORD_WEBHOOK_URL` or `PURSE_TELEGRAM_BOT_TOKEN` + `PURSE_TELEGRAM_CHAT_ID`.
+
+## 6. Verification catch: a wrong first answer (2026-11-30 20:58 UTC)
+
+The standing job's 20:58 tick was auto-routed to miner #7311 (Optivis Crypto
+Price), which answered BTC at $70.77: -99.88% against the verified reference of
+$58,724.00. The watcher bought a second opinion. Pinned #190069 was refused by
+the node before payment (HTTP 503 `no_compatible_miner`, not charged), so it
+moved on to #9107 (CryptoPulse Multi-Source Price), which said $58,289.00
+(-0.74%). The two answers were 99.88% apart and the second one did not confirm
+a move, so the reference was not updated.
+
+Script output as Hermes received it:
+
+```text
+WATCH ALERT DISPUTED
+[TESTNET] Telegraph Purse watch · BTC · DISPUTED
+What changed: BTC price moved -99.88% (alert threshold 1%)
+Old: $58,724.00 at 2026-11-30 16:52 UTC (miner PREFLIGHT Infrastructure Signals #20260828, verified)
+New: $70.77 at 2026-11-30 20:58 UTC
+Check: DISPUTED: the two miners differ by 99.88% (limit 0.5%); reference not updated
+Miner 1: Optivis Crypto Price (#7311) $70.77 · $0.01 · receipt 0xae65e4a581c95b9cc0f3e3e55853ac9a7fa9f3ca57c41672d3f25bc78fecfeec · epoch 89
+Miner 2: CryptoPulse Multi-Source Price (#9107) $58,289.00 · $0.01 · receipt 0xd5b58e27870d53637db5a851410d5aef03f773d0cc19b1ccef6e9bb466bb4f32 · epoch 89
+Second miner sees -0.74% vs the old value, which does not confirm the move: the first answer may be wrong.
+Total cost: $0.02 test USDC (2 paid asks) · Ethereum Sepolia testnet
+Proof: https://devnode.telegraphprotocol.com/v1/blocks/89/deliveries/0xae65e4a581c95b9cc0f3e3e55853ac9a7fa9f3ca57c41672d3f25bc78fecfeec
+Proof: https://devnode.telegraphprotocol.com/v1/blocks/89/deliveries/0xd5b58e27870d53637db5a851410d5aef03f773d0cc19b1ccef6e9bb466bb4f32
+```
+
+Hermes forwarded it to Telegram with one added sentence:
+
+> A massive price drop was reported by one miner but contradicted by another, indicating the data is likely incorrect.
+
+At the time, a disputed move still produced a message. Since Dec 1, a first
+answer that the second miner does not confirm (the second miner sees less than
+the threshold) is logged as `WATCH REJECTED` and nothing is sent; a DISPUTED
+alert now needs both miners to see a move of at least the threshold. #7311 is
+quarantined for `CRYPTO_PRICE_USD` with `PURSE_QUARANTINE_MINERS=CRYPTO_PRICE_USD=7311`:
+the purse refuses any ask that names #7311 for that intent before signing. Telegraph
+cannot exclude a miner from an auto-routed ask, so if auto-routing lands on #7311 again,
+the purse records the paid row as `failed_paid`, throws its answer away, and the watcher
+recovers the price from another miner.
+
+Both receipts are in the epoch 89 block with a Merkle proof against
+`deliveries_root` `0x1db45c56976717cbe897894d34858d8022f313d09ae98bdc189d87706906dd3e`
+(`GET /v1/blocks/89/deliveries/{receipt_hash}`, checked 2026-12-01 ~01:40 UTC):
+
+| Receipt | Role | Engine miner | Block `miner_id` | usdc (μ) |
+|---|---|---|---|---|
+| `0xae65e4a581c95b9cc0f3e3e55853ac9a7fa9f3ca57c41672d3f25bc78fecfeec` | primary, rejected | 7311 | 5361 | 10000 |
+| `0xd5b58e27870d53637db5a851410d5aef03f773d0cc19b1ccef6e9bb466bb4f32` | second opinion | 9107 | 193 | 10000 |
+
+## 7. Standing job log, 2026-11-30 14:51 to 2026-12-01 01:03 UTC
+
+Six ticks every 2 hours at a 1% threshold. The three quiet ticks returned
+`wakeAgent=false` and sent nothing; three ticks bought a second opinion and Hermes
+sent each one to Telegram. With the evidence alert in section 2, that makes the
+four Telegram messages sent between Nov 30 12:46 and Dec 1 01:08 UTC.
+
+| Tick (UTC) | Result | Primary miner, receipt | Second opinion, receipt | Cost | Telegram |
+|---|---|---|---|---|---|
+| 11-30 14:51 | quiet (under 1%) | 20260828 `0x95a4f085…` (epoch 87) | — | $0.01 | none |
+| 11-30 16:52 | VERIFIED -1.05%, $59,348.74 → $58,724.00 | 20260828 `0x4438d21e…` (88) | 190069 $58,780.32 `0xead57c3e…` (88) | $0.02 | sent |
+| 11-30 18:57 | quiet (under 1%) | 20260828 `0xdd5dfe17…` (89) | — | $0.01 | none |
+| 11-30 20:58 | DISPUTED: wrong first answer (section 6) | 7311 $70.77 `0xae65e4a5…` (89) | 9107 $58,289.00 `0xd5b58e27…` (89) | $0.02 | sent |
+| 11-30 23:02 | quiet (under 1%) | 20260828 `0x63e27b2d…` (90) | — | $0.01 | none |
+| 12-01 01:03 | VERIFIED +1.01%, $58,724.00 → $59,318.22 | 32005 `0x80cee852…` (91) | 190069 $59,328.83 `0x4e9af387…` (91) | $0.02 | sent, 02:08 WAT |
+
+Under the Dec 1 settings none of these would have sent a message: both real moves
+were under 3%, the 20:58 case is now `WATCH REJECTED`, and the 01:03 tick fell
+inside quiet hours.

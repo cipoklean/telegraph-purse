@@ -9,4 +9,6 @@
 set -euo pipefail
 cd "${TELEGRAPH_PURSE_DIR:-$HOME/telegraph-purse}"
 NODE_BIN="${NODE_BIN:-$(command -v node || echo "$HOME/.local/bin/node")}"
-exec "$NODE_BIN" scripts/watcher.js --hermes --symbol BTC --threshold 1 "$@"
+# Quiet hours are in --timezone (Africa/Lagos = WAT); alerts raised then are held and sent on the first tick after they end.
+exec "$NODE_BIN" scripts/watcher.js --hermes --symbol BTC --threshold 3 --cooldown 6 \
+  --quiet-hours 23:00-07:00 --timezone Africa/Lagos "$@"

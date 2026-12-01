@@ -133,6 +133,7 @@ beforeEach(() => {
   config.allowedIntents = [];
   config.scheme = "x402";
   config.quarantineFails = 0;
+  config.quarantineMiners = {};
   config.windowCapUsd = 0;
   config.windowMinutes = 10;
 });
@@ -731,6 +732,73 @@ test("quarantined auto-route still allows an ask that names a different miner", 
   purse.setPaidTransport(ok.fetch);
   const out: any = await purse.ask({ intent: "WEATHER_CHECK_TEMPERATURE", params: { location: "Lagos" }, miner: "good", why: "weather now" });
   assert.equal(out.result, "28.7");
+});
+
+
+test("an operator-quarantined pinned miner is refused before signing", async () => {
+  config.quarantineMiners = { CRYPTO_PRICE_USD: ["7311"] };
+  const t = makeTransport({ amountUusdc: "10000", paid: () => json200({ result: { price_usd: 1 }, cost_usd: 0.01, miner_id: "7311" }) });
+  purse.setPaidTransport(t.fetch);
+
+  const err = await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", params: { symbol: "BTC" }, miner: "7311", why: "price now" }));
+
+  assert.ok(err instanceof purse.QuarantineError);
+  assert.match(err.message, /PURSE_QUARANTINE_MINERS/);
+  assert.deepEqual(t.calls, [], "the miner must not even be asked for a price");
+  const row = ledger.readAll()[0];
+  assert.equal(row.status, "blocked");
+  assert.match(row.reason || "", /PURSE_QUARANTINE_MINERS/);
+});
+
+test("an operator quarantine for one intent does not block the same miner for another", async () => {
+  config.quarantineMiners = { CRYPTO_PRICE_USD: ["7311"] };
+  const t = makeTransport({ amountUusdc: "10000", paid: () => json200({ result: { temperature_c: 30 }, cost_usd: 0.01, miner_id: "7311" }) });
+  purse.setPaidTransport(t.fetch);
+
+  const out: any = await purse.ask({ intent: "WEATHER_CHECK_TEMPERATURE", params: { location: "Lagos" }, miner: "7311", why: "weather now" });
+  assert.equal(out.result.temperature_c, 30);
+  assert.equal(out.receipt.status, "paid");
+});
+
+test("an auto-routed answer from an operator-quarantined miner is paid but discarded", async () => {
+  config.quarantineMiners = { CRYPTO_PRICE_USD: ["7311"] };
+  const receipt = { receipt_hash: "0xbadreceipt", epoch_id: 89, amount_uusdc: "10000" };
+  const t = makeTransport({
+    amountUusdc: "10000",
+    paid: () => json200(
+      { result: { price_usd: 70.77 }, cost_usd: 0.01, miner_id: "7311", miner_name: "Optivis", signal_hash: "0xsignal" },
+      { "X-TELEGRAPH-RECEIPT": b64(receipt) },
+    ),
+  });
+  purse.setPaidTransport(t.fetch);
+
+  const err = await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", params: { symbol: "BTC" }, why: "price now" }));
+
+  assert.ok(err instanceof purse.PaidFailureError);
+  assert.match(err.message, /discarded/);
+  const row = ledger.readAll().at(-1);
+  assert.equal(row?.status, "failed_paid");
+  assert.equal(row?.miner_id, "7311");
+  assert.equal(row?.receipt_hash, "0xbadreceipt");
+  assert.equal(row?.cost_usd, 0.01);
+  assert.equal(row?.pinned, false);
+  assert.equal(row?.signal_hash, "0xsignal");
+});
+
+test("discarded operator-quarantined answers count toward the auto-route quarantine", async () => {
+  config.quarantineFails = 2; config.quarantineMinutes = 60;
+  config.quarantineMiners = { CRYPTO_PRICE_USD: ["7311"] };
+  const t = makeTransport({ amountUusdc: "10000", paid: () => json200({ result: { price_usd: 1 }, cost_usd: 0.01, miner_id: "7311" }) });
+  purse.setPaidTransport(t.fetch);
+  const auto = () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: { symbol: "BTC" }, why: "price now" });
+
+  assert.ok((await catchErr(auto())) instanceof purse.PaidFailureError);
+  assert.ok((await catchErr(auto())) instanceof purse.PaidFailureError);
+  const callsBefore = t.calls.length;
+  const err = await catchErr(auto());
+
+  assert.ok(err instanceof purse.QuarantineError);
+  assert.equal(t.calls.length, callsBefore, "the third auto-routed ask is stopped before signing");
 });
 
 test("settlement-layer failures never feed the quarantine count", async () => {

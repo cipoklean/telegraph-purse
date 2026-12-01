@@ -41,8 +41,8 @@ For the facts above, `purse_ask` is the only source. Do not fetch them yourself 
 
 ## Price watch (opt-in)
 - The price watch is a separate scheduled routine: `scripts/watcher.js`, scheduled with `hermes cron` only if the user creates that job. It is never installed by default.
-- When the user says "run a watch tick", run `node scripts/watcher.js --symbol BTC` from the telegraph-purse directory with the terminal tool. The watcher is the purse: same caps, same ledger, same receipts — not a direct fetch.
+- When the user says "run a watch tick", run `bash scripts/hermes/telegraph-watch.sh` from the telegraph-purse directory with the terminal tool (same settings as the cron job: BTC, 3% threshold, 6h cooldown, quiet hours 23:00-07:00 WAT). The watcher is the purse: same caps, same ledger, same receipts — not a direct fetch.
 - Do not also call `purse_ask` for that price in that turn. The watcher's second buy is its own verification from a different miner, only after a significant move, with a hard maximum of 3 asks per tick; this does not change "call `purse_ask` once" for your own questions.
-- Report the `WATCH` line verbatim, including status, cost, miner(s), and receipt hash(es).
+- Report the `WATCH` line verbatim (ALERT, HELD, COOLDOWN, REJECTED, NO_ALERT or FAILED) with status, cost, miner(s) and receipt hash(es), and report any `WATCH ALERT HELD` block too.
 - Never run the watcher in a loop. One invocation is one tick; scheduling belongs to cron.
 - `node scripts/watcher.js --report` is free and offline: it reads the local ledger and buys nothing.

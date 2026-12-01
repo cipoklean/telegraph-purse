@@ -42,8 +42,8 @@ person needs before letting an agent spend:
 | Objective | How this repo meets it |
 |---|---|
 | 19 Native Telegraph Integration | MCP server + Hermes skill + `npm run setup` + OpenClaw config; every live fact is bought through Telegraph, never fetched directly |
-| 20 Independent Agent Task Verification | The opt-in watcher buys a second opinion from a different miner on every significant move (VERIFIED/DISPUTED/UNVERIFIED) and recovers incomplete answers from another miner |
-| 21 Continuous Autonomous Intelligence | Hermes cron can run the watcher on a schedule inside the purse caps; Hermes only wakes and messages the user on a significant move, and `--report` shows spend over time |
+| 20 Independent Agent Task Verification | The opt-in watcher buys a second opinion from a different miner on every significant move (VERIFIED/DISPUTED/UNVERIFIED), rejects a first answer the second miner does not confirm with no alert, recovers incomplete answers from another miner, and `PURSE_QUARANTINE_MINERS` stops trusting a miner that answered wrongly (asks naming it are refused; auto-routed answers from it are discarded) |
+| 21 Continuous Autonomous Intelligence | Hermes cron can run the watcher on a schedule inside the purse caps; quiet hours hold alerts and cooldown suppresses repeats, so Hermes only wakes and messages the user when a notice matters, and `--report` shows spend over time |
 
 ---
 
@@ -91,10 +91,11 @@ and `test/purse.test.ts`:
 | On-chain settlements from the agent wallet | **36 × 0.01 USDC** to Telegraph's payment contract through Nov 14 |
 | Intents bought by the agent | `CRYPTO_PRICE_USD`, `WEATHER_CHECK_TEMPERATURE`, `WEB_SEARCH_GENERAL`, `DNS_RECORD_LOOKUP_GENERAL`, `FX_NOW_EUR`, `CONTENT_EXTRACTION_GENERAL`, `CHAT_COMPLETION_GENERAL` |
 | Price watch (Nov 30) | Hermes cron ran the watcher: baseline, then a +0.06% move VERIFIED by two miners (#32005, #190069) within 0.02%, alert delivered by Hermes to Telegram; 3 asks, $0.03, all in epoch 86 — [rows](#price-watch-nov-30) |
+| Bad answer rejected (Nov 30) | Hermes cron tick: miner #7311 said BTC $70.77 (-99.88%); the second opinion from #9107 said $58,289.00 (-0.74%), so the move was not confirmed. #7311 is now quarantined for CRYPTO_PRICE_USD; 2 paid asks, $0.02, epoch 89 — [rows](#price-watch-nov-30) |
 | Escrow rail (default since Nov 18) | Live asks settled in epochs 12, 36 and 37, ~400–1,200 ms, no facilitator — [rows](#escrow-rail-nov-1822) |
 | Failure handling | 8 failed-but-settled asks found, recorded as `failed_paid`, credited back to escrow (0.08 USDC) and [reported](reports/telegraph-settlement-report.md). 3 more web searches (miner 302, Nov 18 19:48 UTC) are recorded as `failed_paid` in the ledger but show no Sepolia transfer, so the purse's lifetime total may over-count them by 0.03 USDC |
 | Agent | Hermes v0.22 (v0.23.3 for the price watch) on an Oracle Cloud ARM VM, purse as an MCP server |
-| Tests | 70 offline tests + typecheck in GitHub Actions; no wallet or network needed |
+| Tests | 84 offline tests + typecheck in GitHub Actions; no wallet or network needed |
 
 ---
 
@@ -246,7 +247,13 @@ bot. One invocation is one tick:
 - compares it with the saved reference and stays quiet below the threshold;
 - on a significant move, buys a second opinion from a different miner and marks
   it VERIFIED, DISPUTED or UNVERIFIED;
-- recovers one missing or failed first answer from another miner, then stops.
+- rejects the first answer quietly when the second miner does not confirm the
+  move (`WATCH REJECTED`, reference unchanged, no alert);
+- recovers one missing or failed first answer from another miner, then stops;
+- quiet hours still buy and log every tick, but hold the alert and send it on
+  the first tick after they end;
+- cooldown sends no second alert within N hours unless the price has moved
+  another threshold percent from the last alert.
 
 A quiet tick costs about $0.01, an alert about $0.02, and the hard maximum is 3
 asks ($0.03) per tick. Those are purse asks, so they are inside
@@ -257,7 +264,7 @@ your Hermes `purse:` entry.
 ```bash
 npm run build
 node scripts/watcher.js --dry-run                 # plan only; no dist import, wallet or request
-node scripts/watcher.js --symbol BTC --threshold 1
+node scripts/watcher.js --symbol BTC --threshold 3 --cooldown 6 --quiet-hours 23:00-07:00 --timezone Africa/Lagos
 node scripts/watcher.js --report --days 7          # free, offline ledger report
 node scripts/watcher.js --webhook discord,telegram # notifications need the env vars below
 ```
@@ -266,18 +273,25 @@ Webhook secrets are read only from `.env`/the environment, never from command
 line arguments: `PURSE_DISCORD_WEBHOOK_URL`, `PURSE_TELEGRAM_BOT_TOKEN` and
 `PURSE_TELEGRAM_CHAT_ID`.
 
+`PURSE_QUARANTINE_MINERS` can name miners that answered wrongly, as
+`INTENT=minerId` pairs. Telegraph cannot exclude a miner from an auto-routed
+ask, so those asks are refused before signing only when the miner is named; an
+auto-routed answer from one is still paid, then discarded as `failed_paid`.
+
 Hermes setup:
 
 ```bash
 npm run build
 cp scripts/hermes/telegraph-watch.sh ~/.hermes/scripts/ && chmod +x ~/.hermes/scripts/telegraph-watch.sh
-hermes cron create "every 2h" "$(cat scripts/hermes/watch-prompt.txt)" \
-  --name telegraph-watch --script telegraph-watch.sh --deliver telegram
+hermes cron create "0 3,7,11,15,19,23 * * *" "$(cat scripts/hermes/watch-prompt.txt)" \
+  --name telegraph-watch --script telegraph-watch.sh --deliver telegram --timezone Africa/Lagos
 hermes cron list
 ```
 
-Pause or remove it with `hermes cron pause telegraph-watch` or
-`hermes cron remove telegraph-watch`. Watch state lives at
+That schedule is every 4 hours at 03, 07, 11, 15, 19 and 23 WAT, so the
+07:00 tick delivers anything held overnight. Pause or remove it with
+`hermes cron pause telegraph-watch` or `hermes cron remove telegraph-watch`.
+Watch state lives at
 `~/.telegraph-purse/watch-state.json` by default. A quiet tick ends with
 `{"wakeAgent": false}`, so Hermes skips the LLM and sends nothing. This repo
 schedules nothing; the job exists only if you create it.
@@ -296,6 +310,7 @@ schedules nothing; the job exists only if you create it.
 | `PURSE_TIMEOUT_MS` | `60000` | Give up on an answer after this long |
 | `PURSE_QUARANTINE_FAILS` | `2` | Paid failures from one miner (or auto-routed intent) that trigger a quarantine; `0` turns it off |
 | `PURSE_QUARANTINE_MINUTES` | `60` | How far back failures count, and how long a quarantine lasts |
+| `PURSE_QUARANTINE_MINERS` | empty | `intent=minerId` pairs for miners that answered wrongly; named asks are refused before signing, auto-routed answers are paid but discarded |
 | `PURSE_PIN_MINERS` | `WEATHER_CHECK_TEMPERATURE=20260821` | `intent=minerId` pairs sent to one miner via `/engine/v1/ask/{miner}`, still paid through Telegraph. Empty = auto-route |
 | `PURSE_LEDGER` | `~/.telegraph-purse/ledger.jsonl` | Where receipts are written |
 | `PURSE_SCHEME` | `escrow` | Payment rail: `escrow` (sign per call, settle per epoch; no facilitator; x402 fallback), `x402` (per-call on-chain), `escrow-only` (never fall back) |
@@ -384,6 +399,19 @@ report: [reports/watch-evidence-2026-11-30.md](reports/watch-evidence-2026-11-30
 | 2026-11-30 12:43:26 | Hermes cron tick, primary: +0.06% move | 32005 Bitstamp | BTC $59,348.74 | 0.01 USDC | 86 | 0x10a5e1c1… |
 | 2026-11-30 12:43:37 | Hermes cron tick, second opinion: VERIFIED (0.02% apart) | 190069 Cp Coinbase | BTC $59,335.50 | 0.01 USDC | 86 | 0x34face7b… |
 
+The 20:58 tick is the verification catch for objective 20: an auto-routed miner
+answered BTC at $70.77, the second opinion did not confirm the move, and the
+reference stayed at $58,724.00. At the time the watcher still sent this as a
+DISPUTED alert; since Dec 1 the same case is logged as `WATCH REJECTED` with no
+message, and `PURSE_QUARANTINE_MINERS=CRYPTO_PRICE_USD=7311` refuses asks that
+name #7311 and discards its auto-routed answers. Both receipts are in the epoch 89 block with a Merkle proof.
+
+| Time (UTC) | Tick | Miner | Answer | Cost | Epoch | Receipt |
+|---|---|---|---|---|---|---|
+| 2026-11-30 20:58:20 | Hermes cron tick, primary (auto-routed): -99.88% vs $58,724.00 | 7311 Optivis | BTC $70.77 | 0.01 USDC | 89 | 0xae65e4a5… |
+| 2026-11-30 20:58:25 | Second opinion, pinned 190069: `no_compatible_miner` (HTTP 503), not charged | 190069 Cp Coinbase | — | 0 | — | — |
+| 2026-11-30 20:58:28 | Second opinion: -0.74%, does not confirm; first answer rejected | 9107 CryptoPulse | BTC $58,289.00 | 0.01 USDC | 89 | 0xd5b58e27… |
+
 ---
 
 ## Network
@@ -411,10 +439,10 @@ Open-Meteo). Full write-up: [reports/telegraph-settlement-report.md](reports/tel
 Testnet only: there is no real revenue yet. The payer is the person running the
 agent — retail holders and traders, small-fund analysts, and ops teams who want
 a position watched without staring at charts. Every tick is a paid Telegraph
-request, so demand recurs by design: a 2-hourly BTC watch is 12 quiet ticks,
-about $0.12/day, plus about $0.02 per alert. At today's $0.01 answer price that
-is roughly $4/month, all flowing to miners through Telegraph and capped by the
-purse. A hosted operator could add a flat subscription or a per-verified-alert
+request, so demand recurs by design: a 4-hourly BTC watch is 6 quiet ticks,
+about $0.06/day, and an alert tick costs about $0.02. At today's $0.01 answer
+price that is roughly $2/month, all flowing to miners through Telegraph and
+capped by the purse. A hosted operator could add a flat subscription or a per-verified-alert
 margin on top; that is a proposal, not current revenue.
 
 ---

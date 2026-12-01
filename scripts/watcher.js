@@ -34,6 +34,9 @@ export const DEFAULTS = {
   hermes: false,
   report: false,
   days: 7,
+  cooldown: 0,
+  quietHours: null,
+  timezone: "UTC",
   dryRun: false,
   help: false,
 };
@@ -53,6 +56,10 @@ Options:
   --verify-miners <ids>      Comma-separated miner ids for recovery and second opinions
                              (default: ${DEFAULT_VERIFY_MINERS.join(",")})
   --state <path>             Watch state file (default: ${DEFAULTS.state})
+  --cooldown <hours>         Do not repeat an alert within this many hours unless the price
+                             moves another threshold percent from the last alert (default: 0, off)
+  --quiet-hours <HH:MM-HH:MM> Hold alerts in this local window; may wrap midnight (default: off)
+  --timezone <IANA>          Timezone for quiet hours (default: UTC)
   --webhook <targets>        Notify discord, telegram, or discord,telegram. Webhook secrets
                              are read only from the environment, never from arguments.
   --hermes                   Print {"wakeAgent":true|false} as the final line and always exit 0
@@ -79,6 +86,9 @@ const VALUE_FLAGS = {
   "--max-spread": "maxSpread",
   "--verify-miners": "verifyMiners",
   "--state": "state",
+  "--cooldown": "cooldown",
+  "--quiet-hours": "quietHours",
+  "--timezone": "timezone",
   "--webhook": "webhook",
   "--days": "days",
 };
@@ -89,7 +99,7 @@ const BOOL_FLAGS = {
   "--help": "help",
   "-h": "help",
 };
-const NUMBER_FLAGS = new Set(["threshold", "maxSpread", "days"]);
+const NUMBER_FLAGS = new Set(["threshold", "maxSpread", "days", "cooldown"]);
 const WEBHOOK_TARGETS = new Set(["discord", "telegram"]);
 
 function positiveNumber(value, flag) {
@@ -127,6 +137,18 @@ export function parseArgs(args) {
       const n = key === "days" ? Number(value) : positiveNumber(value, name);
       if (key === "days" && (!Number.isInteger(n) || n < 1 || n > 90)) throw new Error(`${name} must be a whole number from 1 to 90, got ${value}`);
       opts[key] = n;
+    } else if (key === "quietHours") {
+      if (!/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(value) || value.slice(0, 5) === value.slice(6)) {
+        throw new Error(`${name} needs HH:MM-HH:MM with different start and end times, got ${value}`);
+      }
+      opts.quietHours = value;
+    } else if (key === "timezone") {
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: value });
+      } catch {
+        throw new Error(`${name} needs an IANA zone such as Africa/Lagos, got ${value}`);
+      }
+      opts.timezone = value;
     } else if (key === "verifyMiners") {
       const miners = value.split(",").map((s) => s.trim()).filter(Boolean);
       if (!miners.length) throw new Error(`${name} needs at least one miner id`);
@@ -159,6 +181,20 @@ const utcMinute = (ts) => {
   return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
 };
 const minerLabel = (r) => `miner ${r?.miner_name || "unknown"}${r?.miner_id ? ` #${r.miner_id}` : ""}`;
+
+/** Whether `nowMs` is inside a local HH:MM-HH:MM window; start inclusive, end exclusive, wrapping midnight. */
+export function inQuietHours(nowMs, quietHours, timeZone = "UTC") {
+  if (!quietHours) return false;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(nowMs));
+  const hour = Number(parts.find((p) => p.type === "hour")?.value);
+  const minute = Number(parts.find((p) => p.type === "minute")?.value);
+  const at = hour * 60 + minute;
+  const start = Number(quietHours.slice(0, 2)) * 60 + Number(quietHours.slice(3, 5));
+  const end = Number(quietHours.slice(6, 8)) * 60 + Number(quietHours.slice(9, 11));
+  return start < end ? at >= start && at < end : at >= start || at < end;
+}
 
 function emptyState() {
   return { version: STATE_VERSION, watches: {} };
@@ -265,6 +301,9 @@ export async function runTick(opts, deps) {
   const key = `CRYPTO_PRICE_USD:${symbol}`;
   const prior = state.watches[key] || {};
   const oldReference = prior.reference;
+  const held = Array.isArray(prior.held) ? [...prior.held] : [];
+  const events = Array.isArray(prior.events) ? [...prior.events] : [];
+  let lastAlert = prior.last_alert ? { ...prior.last_alert } : null;
 
   const tick = {
     status: "FAILED",
@@ -287,7 +326,23 @@ export async function runTick(opts, deps) {
     changePct: 0,
     recovered: false,
     recoveryReason: null,
+    notice: null,
+    sinceAlertPct: null,
+    released: [],
+    quietHours: opts.quietHours || null,
+    timezone: opts.timezone || "UTC",
+    cooldown: Number(opts.cooldown || 0),
   };
+
+  const pushHeld = (entry) => {
+    held.push(entry);
+    while (held.length > 5) held.shift();
+  };
+  const pushEvent = (event) => {
+    events.push(event);
+    while (events.length > 50) events.shift();
+  };
+  const noticeEvent = (kind) => ({ ts: iso, kind, verdict: tick.verdict || null, price: tick.price ?? null });
 
   const finish = () => {
     for (const a of attempts) {
@@ -299,12 +354,73 @@ export async function runTick(opts, deps) {
     }
     tick.totalCostUsd = Math.round(tick.totalCostUsd * 1e6) / 1e6;
     tick.failStreak = tick.status === "FAILED" ? (prior.fail_streak || 0) + 1 : 0;
-    tick.wake = tick.status === "ALERT" || (tick.status === "FAILED" && tick.failStreak === 1);
+
+    const quiet = inQuietHours(nowMs, tick.quietHours, tick.timezone);
+    tick.quiet = quiet;
+
+    if (tick.status === "REJECTED") {
+      pushEvent({
+        ts: iso,
+        kind: "rejected",
+        miner_id: tick.primary?.receipt?.miner_id || "",
+        miner_name: tick.primary?.receipt?.miner_name || "miner",
+        price: tick.price,
+        change_pct: tick.changePct,
+        verifier_miner_id: tick.verifier?.receipt?.miner_id || "",
+        verifier_miner_name: tick.verifier?.receipt?.miner_name || "miner",
+        verifier_price: tick.verifierPrice,
+        verifier_change_pct: tick.verifierChangePct,
+        receipt_hashes: [tick.primary?.receipt?.receipt_hash, tick.verifier?.receipt?.receipt_hash].filter(Boolean),
+      });
+    }
+
+    if (tick.status === "ALERT") {
+      const cooldownMs = Number(opts.cooldown || 0) * 3600_000;
+      const lastTs = lastAlert ? Date.parse(lastAlert.ts) : NaN;
+      const sinceLast = lastAlert ? ((tick.price - Number(lastAlert.price)) / Number(lastAlert.price)) * 100 : 0;
+      if (cooldownMs > 0 && lastAlert && Number.isFinite(lastTs) && nowMs - lastTs < cooldownMs && Math.abs(sinceLast) < threshold) {
+        tick.notice = "COOLDOWN";
+        tick.sinceAlertPct = sinceLast;
+        tick.lastAlertBefore = { ...lastAlert };
+        pushEvent(noticeEvent("cooldown"));
+      } else if (quiet) {
+        tick.notice = "HOLD";
+        pushHeld({ ts: iso, kind: "alert", verdict: tick.verdict, price: tick.price, text: renderAlert(tick) });
+        lastAlert = { ts: iso, price: tick.price, verdict: tick.verdict };
+        pushEvent(noticeEvent("held"));
+      } else {
+        tick.notice = "SEND";
+        lastAlert = { ts: iso, price: tick.price, verdict: tick.verdict };
+        pushEvent(noticeEvent("sent"));
+      }
+    }
+
+    if (tick.status === "FAILED" && tick.failStreak === 1) {
+      if (quiet) {
+        pushHeld({ ts: iso, kind: "failed", verdict: null, price: null, text: renderFailureLine(tick) });
+        pushEvent(noticeEvent("held"));
+      } else {
+        pushEvent(noticeEvent("sent"));
+      }
+    }
+
+    if (!quiet && held.length) {
+      tick.released = [...held];
+      held.length = 0;
+      if (lastAlert) lastAlert = { ...lastAlert, ts: iso };
+      pushEvent({ ts: iso, kind: "released", count: tick.released.length });
+    }
+
+    tick.wake = tick.notice === "SEND" || tick.released.length > 0 || (tick.status === "FAILED" && tick.failStreak === 1 && !quiet);
 
     const watch = {
+      ...prior,
       ...(tick.reference ? { reference: tick.reference } : {}),
       last_check: { ts: iso, value: tick.price ?? null, status: tick.status },
       fail_streak: tick.failStreak,
+      held,
+      ...(lastAlert ? { last_alert: lastAlert } : {}),
+      events,
     };
     state.watches[key] = watch;
     saveState(opts.state || DEFAULTS.state, state);
@@ -398,6 +514,7 @@ export async function runTick(opts, deps) {
         verifier.receipt?.receipt_hash ? [verifier.receipt.receipt_hash] : []);
     } else {
       tick.verifierChangePct = ((verifier.price - refValue) / refValue) * 100;
+      if (Math.abs(tick.verifierChangePct) < threshold) tick.status = "REJECTED";
     }
   };
   applyVerification();
@@ -466,6 +583,41 @@ export function renderAlert(tick) {
   return lines.join("\n");
 }
 
+function renderFailureLine(tick) {
+  return `WATCH FAILED ${tick.symbol}: ${tick.reason || "no usable answer"} · ${tick.paidCount} paid ask(s) · testnet`;
+}
+
+function receiptHashes(tick) {
+  const hashes = (tick.paidReceipts || []).map((r) => r.receipt_hash).filter(Boolean);
+  return hashes.length ? hashes.join(", ") : "none";
+}
+
+function renderReleaseBlock(tick, includeTag = true) {
+  const count = tick.released.length;
+  const noun = count === 1 ? "alert" : "alerts";
+  const quiet = tick.quietHours ? `${tick.quietHours} ${tick.timezone}` : "quiet hours";
+  const lines = [];
+  if (includeTag) lines.push("WATCH ALERT HELD");
+  lines.push(`[TESTNET] Telegraph Purse watch · ${tick.symbol} · ${count} ${noun} held during quiet hours ${quiet}`);
+  lines.push(Number.isFinite(tick.price)
+    ? `Now: ${money(tick.price)} at ${utcMinute(tick.now)}`
+    : `Now: no price this tick (${tick.status})`);
+  tick.released.forEach((h, i) => {
+    lines.push(`Held ${i + 1} of ${count} · raised ${utcMinute(h.ts)}`);
+    lines.push(h.text);
+  });
+  return lines.join("\n");
+}
+
+/** The exact notification body for a woken tick: current notice first, then held releases. */
+export function renderNotification(tick) {
+  const parts = [];
+  if (tick.status === "ALERT" && tick.notice === "SEND") parts.push(renderAlert(tick));
+  if (tick.status === "FAILED" && tick.failStreak === 1 && !tick.quiet) parts.push(renderFailureLine(tick));
+  if (tick.released?.length) parts.push(renderReleaseBlock(tick, false));
+  return parts.join("\n\n");
+}
+
 /** Render the machine-tagged tick output. */
 export function renderTick(tick, notifyLines = [], hermes = false) {
   const lines = [];
@@ -474,13 +626,25 @@ export function renderTick(tick, notifyLines = [], hermes = false) {
     lines.push(`WATCH BASELINE ${tick.symbol} ${money(tick.price)} (${minerLabel(receipt)}) · ${costLine(tick)} · receipt ${receipt?.receipt_hash || "none"} · testnet`);
   } else if (tick.status === "NO_ALERT") {
     lines.push(`WATCH NO_ALERT ${tick.symbol} ${money(tick.price)}, ${pctFmt(tick.changePct)} vs reference ${money(Number(tick.oldReference.value))} (threshold ${tick.threshold}%) · ${costLine(tick)} · miner ${receipt?.miner_name || "miner"} #${receipt?.miner_id || "unknown"} · receipt ${receipt?.receipt_hash || "none"} · testnet`);
+  } else if (tick.status === "REJECTED") {
+    const r = receipt || {};
+    const v = tick.verifier?.receipt || {};
+    lines.push(`WATCH REJECTED ${tick.symbol}: ${minerLabel(r)} said ${money(tick.price)} (${pctFmt(tick.changePct)} vs reference ${money(Number(tick.oldReference.value))}), ${minerLabel(v)} says ${money(tick.verifierPrice)} (${pctFmt(tick.verifierChangePct)}, under the ${tick.threshold}% threshold); first answer rejected, reference unchanged, no alert · ${costLine(tick)} · receipts ${r.receipt_hash || "none"}, ${v.receipt_hash || "none"} · testnet`);
+  } else if (tick.status === "ALERT" && tick.notice === "HOLD") {
+    lines.push(`WATCH HELD ${tick.verdict} (quiet hours ${tick.quietHours} ${tick.timezone}; sent on the first tick after ${tick.quietHours.slice(6)})`);
+    lines.push(renderAlert(tick));
+  } else if (tick.status === "ALERT" && tick.notice === "COOLDOWN") {
+    const last = tick.lastAlertBefore || {};
+    lines.push(`WATCH COOLDOWN ${tick.verdict} ${tick.symbol} ${money(tick.price)}: last alert ${utcMinute(last.ts)} at ${money(Number(last.price))}, ${pctFmt(tick.sinceAlertPct)} since (needs ${tick.threshold}% inside the ${tick.cooldown}h cooldown) · no alert · ${costLine(tick)} · receipts ${receiptHashes(tick)} · testnet`);
   } else if (tick.status === "ALERT") {
     lines.push(`WATCH ALERT ${tick.verdict}`);
     lines.push(renderAlert(tick));
   } else {
-    lines.push(`WATCH FAILED ${tick.symbol}: ${tick.reason || "no usable answer"} · ${tick.paidCount} paid ask(s) · testnet`);
+    lines.push(renderFailureLine(tick));
+    if (tick.status === "FAILED" && tick.failStreak === 1 && tick.quiet) lines.push(`Held for quiet hours ${tick.quietHours} ${tick.timezone}.`);
   }
   if (tick.stateWarning) lines.push(tick.stateWarning);
+  if (tick.released?.length) lines.push(renderReleaseBlock(tick, true));
   lines.push(...notifyLines);
   if (hermes) lines.push(JSON.stringify({ wakeAgent: tick.wake }));
   return lines.join("\n");
@@ -546,7 +710,7 @@ const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
 /** Render an offline ledger spend report, including zero-spend UTC days. */
-export function renderReport(entries, { days = 7, now = new Date(), ledgerPath = "", caps = {} } = {}) {
+export function renderReport(entries, { days = 7, now = new Date(), ledgerPath = "", caps = {}, watch = {} } = {}) {
   const nowMs = now instanceof Date ? now.getTime() : Number(now);
   const todayUtc = Date.parse(`${dayKey(nowMs)}T00:00:00Z`);
   const startMs = todayUtc - (days - 1) * 86400_000;
@@ -608,6 +772,23 @@ export function renderReport(entries, { days = 7, now = new Date(), ledgerPath =
   const recoveryCount = watcherRows.filter((e) => String(e.why || "").includes("recover")).length;
   lines.push(`Watcher: ${watcherRows.length} paid ask${watcherRows.length === 1 ? "" : "s"}, $${watcherUsd.toFixed(2)}; ${verifyCount} verify, ${recoveryCount} recovery`);
 
+  const watchEvents = Object.values(watch || {})
+    .flatMap((w) => Array.isArray(w?.events) ? w.events : [])
+    .filter((e) => {
+      const t = Date.parse(e.ts);
+      return Number.isFinite(t) && t >= startMs && t <= endMs;
+    })
+    .sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  if (watchEvents.length) {
+    const count = (kind) => watchEvents.filter((e) => e.kind === kind).length;
+    const released = watchEvents.filter((e) => e.kind === "released").reduce((sum, e) => sum + (Number(e.count) || 1), 0);
+    lines.push(`Watch notices: ${count("sent")} sent, ${count("held")} held, ${released} released, ${count("cooldown")} cooldown, ${count("rejected")} rejected`);
+    for (const e of watchEvents.filter((e) => e.kind === "rejected")) {
+      const receipts = (e.receipt_hashes || []).join(", ");
+      lines.push(`- Rejected ${utcMinute(e.ts)}: miner ${e.miner_name} #${e.miner_id} said ${money(Number(e.price))} (${pctFmt(Number(e.change_pct))}), second miner ${e.verifier_miner_name} #${e.verifier_miner_id} said ${money(Number(e.verifier_price))} (${pctFmt(Number(e.verifier_change_pct))}); receipts ${receipts}`);
+    }
+  }
+
   const spendRows = entries.filter((e) => e.status === "paid" || e.status === "failed_paid");
   const today = dayKey(nowMs);
   const spentToday = spendRows.filter((e) => e.ts.startsWith(today)).reduce((s, e) => s + (Number(e.cost_usd) || 0), 0);
@@ -627,6 +808,9 @@ function renderWatchPlan(opts) {
     `Move threshold: ${opts.threshold}%; second-opinion spread limit: ${opts.maxSpread}%.`,
     `Recovery/verification candidates: ${opts.verifyMiners.join(", ")}.`,
     "Hard cap: at most 3 paid asks in this tick. Quiet ticks cost about $0.01; verified/disputed alerts cost about $0.02.",
+    ...(opts.cooldown ? [`Cooldown: no repeated alert within ${opts.cooldown}h unless the price moves another ${opts.threshold}% from the last alert.`] : []),
+    ...(opts.quietHours ? [`Quiet hours: ${opts.quietHours} ${opts.timezone}; alerts are held and released on the first tick after they end.`] : []),
+    "A first answer the second miner does not confirm is rejected quietly.",
     "Every buy is still inside the purse's normal per-call, daily and rolling-window caps.",
   ].join("\n");
 }
@@ -655,11 +839,13 @@ export async function cli(argv) {
 
   if (opts.report) {
     const [{ readAll }, { config }] = await Promise.all([import("../dist/ledger.js"), import("../dist/config.js")]);
+    const watchState = loadState(opts.state).state.watches;
     console.log(renderReport(readAll(), {
       days: opts.days,
       now: new Date(),
       ledgerPath: config.ledgerPath,
       caps: { dailyCapUsd: config.dailyCapUsd, windowCapUsd: config.windowCapUsd, windowMinutes: config.windowMinutes },
+      watch: watchState,
     }));
     return 0;
   }
@@ -678,8 +864,7 @@ export async function cli(argv) {
 
   let notifyLines = [];
   if (opts.webhook.length && tick.wake) {
-    const text = tick.status === "ALERT" ? renderAlert(tick) : renderTick(tick, [], false).split("\n")[0];
-    notifyLines = await notify(text, opts.webhook, { env: process.env, fetch: globalThis.fetch });
+    notifyLines = await notify(renderNotification(tick), opts.webhook, { env: process.env, fetch: globalThis.fetch });
   }
   console.log(renderTick(tick, notifyLines, opts.hermes));
   if (opts.hermes) return 0;
