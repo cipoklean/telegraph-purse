@@ -1,0 +1,88 @@
+{
+  "name": "vendor-assurance",
+  "label": "Vendor assurance \u2014 retail and pharmacy network watch",
+  "state": "~/.telegraph-purse/fleet-vendor-state.json",
+  "quietHours": "23:00-07:00",
+  "timezone": "Africa/Lagos",
+  "cooldownHours": 6,
+  "maxBuysPerTick": 7,
+  "why": "vendor service assurance for a retail or pharmacy network",
+  "checks": [
+    {
+      "id": "cert-canary",
+      "type": "bool",
+      "label": "canary: expired.badssl.com must always read invalid",
+      "intent": "SSL_VERIFICATION_CERT",
+      "params": {
+        "host": "expired.badssl.com"
+      },
+      "field": "certificate_valid",
+      "badWhen": false,
+      "miners": [
+        "7312077",
+        "7332"
+      ]
+    },
+    {
+      "id": "cert-stripe",
+      "type": "bool",
+      "label": "stripe.com TLS certificate",
+      "intent": "SSL_VERIFICATION_CERT",
+      "params": {
+        "host": "stripe.com"
+      },
+      "field": "certificate_valid",
+      "badWhen": false,
+      "miners": [
+        "7312077",
+        "7332"
+      ]
+    },
+    {
+      "id": "cert-cloudflare",
+      "type": "bool",
+      "label": "cloudflare.com TLS certificate",
+      "intent": "SSL_VERIFICATION_CERT",
+      "params": {
+        "host": "cloudflare.com"
+      },
+      "field": "certificate_valid",
+      "badWhen": false,
+      "miners": [
+        "7332",
+        "7312077"
+      ]
+    },
+    {
+      "id": "cert-github",
+      "type": "bool",
+      "label": "github.com TLS certificate",
+      "intent": "SSL_VERIFICATION_CERT",
+      "params": {
+        "host": "github.com"
+      },
+      "field": "certificate_valid",
+      "badWhen": false,
+      "miners": [
+        "7312077",
+        "7332"
+      ]
+    },
+    {
+      "id": "dns-stripe",
+      "type": "bool",
+      "label": "stripe.com DNS A record exists",
+      "intent": "DNS_RECORD_LOOKUP_GENERAL",
+      "params": {
+        "name": "stripe.com",
+        "record_type": "A"
+      },
+      "field": "has_record",
+      "badWhen": false,
+      "miners": [
+        "142001",
+        "914015"
+      ]
+    }
+  ]
+}

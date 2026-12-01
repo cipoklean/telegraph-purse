@@ -1,0 +1,347 @@
+{
+  "note": "Labeled incident set for the simulated estates. telemetry is what Statseeker-shaped monitoring would show; evidence_plan says which external evidence the triage engine buys through Telegraph; evidence_replay holds recorded evidence so measurement runs offline and deterministic. expect labels are the known correct answers the measurement is scored against.",
+  "incidents": [
+    {
+      "id": "retail-01",
+      "estate": "retail",
+      "title": "Morning payment degradation across three Kansas City area stores",
+      "telemetry": [
+        {
+          "kind": "link",
+          "id": "wan-114",
+          "metric": "operStatus",
+          "value": "down",
+          "duration_min": 240
+        },
+        {
+          "kind": "link",
+          "id": "wan-117",
+          "metric": "operStatus",
+          "value": "down",
+          "duration_min": 240
+        },
+        {
+          "kind": "link",
+          "id": "wan-130",
+          "metric": "operStatus",
+          "value": "down",
+          "duration_min": 233
+        }
+      ],
+      "evidence_plan": [
+        {
+          "kind": "sla",
+          "service": "stripe.com",
+          "period": "30d",
+          "label": "Stripe 30-day SLA"
+        }
+      ],
+      "evidence_replay": {
+        "sla:stripe.com": {
+          "uptime_pct": 100,
+          "sla_target_pct": 99.99,
+          "compliant": true,
+          "corroborated": true
+        }
+      },
+      "expect": {
+        "cause": "carrier",
+        "cause_detail": "carrier-north",
+        "top_priority_capability": "payments",
+        "credit": {
+          "sa-carrier-north": "valid",
+          "sa-stripe": "invalid"
+        }
+      }
+    },
+    {
+      "id": "retail-02",
+      "estate": "retail",
+      "title": "Cards declining chain-wide while every interface stays green",
+      "telemetry": [
+        {
+          "kind": "link",
+          "id": "wan-114",
+          "metric": "operStatus",
+          "value": "up",
+          "duration_min": 0
+        },
+        {
+          "kind": "link",
+          "id": "wan-dc2",
+          "metric": "operStatus",
+          "value": "up",
+          "duration_min": 0
+        }
+      ],
+      "evidence_plan": [
+        {
+          "kind": "sla",
+          "service": "stripe.com",
+          "period": "30d",
+          "label": "Stripe 30-day SLA"
+        }
+      ],
+      "evidence_replay": {
+        "sla:stripe.com": {
+          "uptime_pct": 98.71,
+          "sla_target_pct": 99.99,
+          "compliant": false,
+          "corroborated": true
+        }
+      },
+      "expect": {
+        "cause": "external-vendor",
+        "cause_detail": "stripe.com",
+        "top_priority_capability": "payments",
+        "credit": {
+          "sa-carrier-north": "invalid",
+          "sa-stripe": "valid"
+        },
+        "naive_misses_incident": true
+      }
+    },
+    {
+      "id": "retail-03",
+      "estate": "retail",
+      "title": "Distribution centre link down for fifteen minutes",
+      "telemetry": [
+        {
+          "kind": "link",
+          "id": "wan-dc2",
+          "metric": "operStatus",
+          "value": "down",
+          "duration_min": 15
+        }
+      ],
+      "evidence_plan": [],
+      "evidence_replay": {},
+      "expect": {
+        "cause": "carrier",
+        "cause_detail": "carrier-midwest",
+        "top_priority_capability": "fulfilment",
+        "credit": {
+          "sa-carrier-midwest": "invalid"
+        }
+      }
+    },
+    {
+      "id": "retail-04",
+      "estate": "retail",
+      "title": "Store gateways reloading overnight on three stores running firmware 17.6.4",
+      "telemetry": [
+        {
+          "kind": "device",
+          "id": "gw-114",
+          "metric": "reloads",
+          "value": 3,
+          "duration_min": 0
+        },
+        {
+          "kind": "device",
+          "id": "gw-117",
+          "metric": "reloads",
+          "value": 2,
+          "duration_min": 0
+        },
+        {
+          "kind": "device",
+          "id": "gw-130",
+          "metric": "reloads",
+          "value": 4,
+          "duration_min": 0
+        },
+        {
+          "kind": "link",
+          "id": "wan-114",
+          "metric": "operStatus",
+          "value": "flapping",
+          "duration_min": 47
+        },
+        {
+          "kind": "link",
+          "id": "wan-117",
+          "metric": "operStatus",
+          "value": "flapping",
+          "duration_min": 39
+        }
+      ],
+      "evidence_plan": [
+        {
+          "kind": "cve",
+          "cve_id": "CVE-2023-20198",
+          "label": "Cisco IOS XE web UI privilege escalation"
+        }
+      ],
+      "evidence_replay": {
+        "cve:CVE-2023-20198": {
+          "cvss_score": 10,
+          "severity": "CRITICAL",
+          "corroborated": true
+        }
+      },
+      "expect": {
+        "cause": "device-vulnerability",
+        "cause_detail": "firmware 17.6.4 exposed to CVE-2023-20198",
+        "top_priority_capability": "payments",
+        "credit": {
+          "sa-carrier-north": "invalid"
+        }
+      }
+    },
+    {
+      "id": "pharma-01",
+      "estate": "pharma",
+      "title": "Both Columbus pharmacies and the distribution centre unreachable",
+      "telemetry": [
+        {
+          "kind": "link",
+          "id": "wan-201",
+          "metric": "operStatus",
+          "value": "down",
+          "duration_min": 178
+        },
+        {
+          "kind": "link",
+          "id": "wan-204",
+          "metric": "operStatus",
+          "value": "down",
+          "duration_min": 178
+        },
+        {
+          "kind": "link",
+          "id": "wan-dc1",
+          "metric": "operStatus",
+          "value": "down",
+          "duration_min": 171
+        }
+      ],
+      "evidence_plan": [],
+      "evidence_replay": {},
+      "expect": {
+        "cause": "carrier",
+        "cause_detail": "carrier-ohio",
+        "top_priority_capability": "prescription-processing",
+        "credit": {
+          "sa-carrier-ohio": "valid"
+        }
+      }
+    },
+    {
+      "id": "pharma-02",
+      "estate": "pharma",
+      "title": "Pharmacist app and clinic scheduling degraded chain-wide, prescriptions still filling",
+      "telemetry": [
+        {
+          "kind": "link",
+          "id": "wan-201",
+          "metric": "operStatus",
+          "value": "up",
+          "duration_min": 0
+        },
+        {
+          "kind": "link",
+          "id": "wan-dc1",
+          "metric": "operStatus",
+          "value": "up",
+          "duration_min": 0
+        }
+      ],
+      "evidence_plan": [
+        {
+          "kind": "sla",
+          "service": "cloudflare.com",
+          "period": "30d",
+          "label": "Cloudflare 30-day SLA"
+        }
+      ],
+      "evidence_replay": {
+        "sla:cloudflare.com": {
+          "uptime_pct": 99.2,
+          "sla_target_pct": 100,
+          "compliant": false,
+          "corroborated": true
+        }
+      },
+      "expect": {
+        "cause": "external-vendor",
+        "cause_detail": "cloudflare.com",
+        "top_priority_capability": "pharmacy-app",
+        "credit": {
+          "sa-cloudflare": "valid",
+          "sa-carrier-ohio": "invalid"
+        },
+        "naive_misses_incident": true
+      }
+    },
+    {
+      "id": "pharma-03",
+      "estate": "pharma",
+      "title": "Prescription server down at the DC with the network fully green",
+      "telemetry": [
+        {
+          "kind": "device",
+          "id": "rx-core-1",
+          "metric": "reachability",
+          "value": "down",
+          "duration_min": 95
+        },
+        {
+          "kind": "link",
+          "id": "wan-dc1",
+          "metric": "operStatus",
+          "value": "up",
+          "duration_min": 0
+        }
+      ],
+      "evidence_plan": [],
+      "evidence_replay": {},
+      "expect": {
+        "cause": "internal-device",
+        "cause_detail": "rx-core-1",
+        "top_priority_capability": "prescription-processing",
+        "credit": {
+          "sa-carrier-ohio": "invalid",
+          "sa-carrier-cincy": "invalid"
+        }
+      }
+    },
+    {
+      "id": "pharma-04",
+      "estate": "pharma",
+      "title": "Cincinnati store link flapping for twelve minutes during a storm warning",
+      "telemetry": [
+        {
+          "kind": "link",
+          "id": "wan-209",
+          "metric": "operStatus",
+          "value": "flapping",
+          "duration_min": 12
+        }
+      ],
+      "evidence_plan": [
+        {
+          "kind": "storm",
+          "location": "Cincinnati, Ohio",
+          "window_hours": 24,
+          "label": "storm risk Cincinnati"
+        }
+      ],
+      "evidence_replay": {
+        "storm:Cincinnati, Ohio": {
+          "risk_level": "high",
+          "risk_score": 0.81,
+          "corroborated": true
+        }
+      },
+      "expect": {
+        "cause": "environmental",
+        "cause_detail": "storm",
+        "top_priority_capability": "prescription-processing",
+        "credit": {
+          "sa-carrier-cincy": "invalid"
+        }
+      }
+    }
+  ]
+}

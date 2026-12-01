@@ -44,6 +44,37 @@ person needs before letting an agent spend:
 | 19 Native Telegraph Integration | MCP server + Hermes skill + `npm run setup` + OpenClaw config; every live fact is bought through Telegraph, never fetched directly |
 | 20 Independent Agent Task Verification | The opt-in watcher buys a second opinion from a different miner on every significant move (VERIFIED/DISPUTED/UNVERIFIED), rejects a first answer the second miner does not confirm with no alert, recovers incomplete answers from another miner, and `PURSE_QUARANTINE_MINERS` stops trusting a miner that answered wrongly (asks naming it are refused; auto-routed answers from it are discarded) |
 | 21 Continuous Autonomous Intelligence | Hermes cron can run the watcher on a schedule inside the purse caps; quiet hours hold alerts and cooldown suppresses repeats, so Hermes only wakes and messages the user when a notice matters, and `--report` shows spend over time |
+| 39/40 Retail & pharmacy network intelligence | [usecases/vendor-assurance](usecases/vendor-assurance/README.md): Statseeker-shaped retail and pharmacy estates, incident triage ranked by business impact, 40/40 measurement on labeled incidents |
+| 44 Service assurance & contract intelligence | Same use case: SLA-credit verdicts per incident with corroborated external evidence; continuous vendor certificate/DNS watch with receipts |
+| 45/47 Staking performance & validator incident intelligence | [usecases/chain-assurance](usecases/chain-assurance/README.md): validator effective-balance watch — a slashed validator caught and corroborated by two independent beacon readers on the first tick |
+| 49 Blockchain infrastructure assurance | Same use case: RPC/provider sweep measures correctness against known answers with per-miner quality stats; the probe round documents hollow and failing providers with receipts |
+
+---
+
+## Commercial use cases (Season II partner objectives)
+
+Two commercial use cases run on the same purse and the same verification
+machinery, each with its own Hermes cron job, pack config, evidence folder and
+README. Everything is testnet; the purse caps apply to every buy they make.
+
+**[Vendor assurance](usecases/vendor-assurance/README.md)** — retail and pharmacy
+network oversight (objectives 44, 39, 40). Incident triage ranked by business
+impact with SLA-credit verdicts, plus a continuous watch over vendor
+certificates and DNS. First live tick: the canary cert check was VERIFIED by two
+independent miners; the purse's rolling cap blocked one buy for free, in
+production, exactly as designed.
+
+**[Chain assurance](usecases/chain-assurance/README.md)** — institutional
+blockchain infrastructure watch (objectives 49, 45, 47). Validator
+effective-balance watch plus an RPC/provider sweep scored against known answers.
+First live tick: slashed validator 1731581 caught at effective balance 0 and
+VERIFIED by two independent beacon-chain readers (PublicNode + ChainSafe
+Lodestar), matching public ground truth; the same tick measured three tx-lookup
+providers and caught two taking payment without answering.
+
+Their cron jobs (`telegraph-vendor-watch` 05:30/17:30 WAT, `telegraph-chain-watch`
+09:30/21:30 WAT) are staggered so they never share a rolling-cap window with the
+price watch.
 
 ---
 
@@ -158,6 +189,10 @@ Ethereum Sepolia  test USDC settlement (tx hash, or epoch + Merkle proof)
 | `scripts/watcher.js` | Opt-in price watch: one tick, cross-miner verification, offline spend report |
 | `scripts/hermes/telegraph-watch.sh` | Hermes cron wrapper for one watch tick; copied by the operator, never installed |
 | `scripts/hermes/watch-prompt.txt` | Hermes cron prompt: report alerts exactly, stay silent on quiet ticks |
+| `scripts/fleet-watch.js` | Config-driven multi-check watch engine: rotations, corroboration, quiet hours, cooldown, per-miner quality stats, offline reports |
+| `scripts/hermes/telegraph-vendor-watch.sh`, `telegraph-chain-watch.sh` | Hermes cron wrappers for the two assurance packs |
+| `usecases/vendor-assurance/` | Objectives 39/40/44: estates, incidents, triage engine, evidence |
+| `usecases/chain-assurance/` | Objectives 45/47/49: validator watch, RPC sweep, evidence |
 | `test/watcher.test.ts` | Offline watcher tests: parsing, state machine, verification, notifications and report |
 | `reports/telegraph-settlement-report.md` | Settled-on-failure and chain-mismatch report for Telegraph |
 | `reports/watch-evidence-2026-11-30.md` | Price watch run by Hermes cron: tick output, delivered alert, block proofs, spend report |

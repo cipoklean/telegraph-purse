@@ -1,0 +1,109 @@
+{
+  "name": "chain-assurance",
+  "label": "Chain assurance \u2014 institutional blockchain infrastructure watch",
+  "state": "~/.telegraph-purse/fleet-chain-state.json",
+  "quietHours": "23:00-07:00",
+  "timezone": "Africa/Lagos",
+  "cooldownHours": 6,
+  "maxBuysPerTick": 9,
+  "why": "institutional blockchain infrastructure assurance",
+  "checks": [
+    {
+      "id": "val-1",
+      "type": "decrease",
+      "label": "validator 1 effective balance",
+      "intent": "VALIDATOR_PERFORMANCE_VERIFY_GENERAL",
+      "params": {
+        "validator_index": 1
+      },
+      "field": "effective_balance",
+      "maxSpreadPct": 1,
+      "miners": [
+        "1900999023",
+        "1900999022",
+        "914018"
+      ],
+      "displayScale": 1000000000.0,
+      "displayUnit": "ETH"
+    },
+    {
+      "id": "val-slashed-1731581",
+      "type": "decrease",
+      "label": "validator 1731581 (slashed in epoch 469939) effective balance",
+      "intent": "VALIDATOR_PERFORMANCE_VERIFY_GENERAL",
+      "params": {
+        "validator_index": 1731581
+      },
+      "field": "effective_balance",
+      "badBelow": 32000000000,
+      "maxSpreadPct": 1,
+      "miners": [
+        "1900999023",
+        "1900999022",
+        "914018",
+        "7377"
+      ],
+      "displayScale": 1000000000.0,
+      "displayUnit": "ETH"
+    },
+    {
+      "id": "val-exited-100000",
+      "type": "decrease",
+      "label": "validator 100000 (exited, withdrawal done) effective balance",
+      "intent": "VALIDATOR_PERFORMANCE_VERIFY_GENERAL",
+      "params": {
+        "validator_index": 100000
+      },
+      "field": "effective_balance",
+      "badBelow": 32000000000,
+      "maxSpreadPct": 1,
+      "miners": [
+        "1900999023",
+        "914018",
+        "1900999022",
+        "7377"
+      ],
+      "displayScale": 1000000000.0,
+      "displayUnit": "ETH"
+    },
+    {
+      "id": "gas-eth",
+      "type": "threshold",
+      "label": "Ethereum gas price",
+      "intent": "GAS_PRICE_GENERAL",
+      "params": {
+        "chain": "ethereum"
+      },
+      "field": "gas_price_gwei",
+      "thresholdPct": 25,
+      "maxSpreadPct": 10,
+      "miners": [
+        "914014",
+        "730101",
+        "7301"
+      ],
+      "displayUnit": "gwei"
+    },
+    {
+      "id": "sweep-firsttx",
+      "type": "sweep",
+      "label": "first Ethereum transaction lookup (known answer)",
+      "intent": "ONCHAIN_TX_LOOKUP_GENERAL",
+      "params": {
+        "tx_hash": "0x5c504ed432cb51138bcf09aa5e8a410dd4a1e204ef84bfed1be16dfba1b22060",
+        "chain": "ethereum"
+      },
+      "field": "block_number",
+      "expect": {
+        "block_number": 46147
+      },
+      "perTick": 3,
+      "miners": [
+        "7307",
+        "9010",
+        "9001",
+        "46001"
+      ]
+    }
+  ]
+}

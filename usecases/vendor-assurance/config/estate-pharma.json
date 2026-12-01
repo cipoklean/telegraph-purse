@@ -1,0 +1,40 @@
+{
+  "estate": "pharma-demo",
+  "note": "Simulated telemetry modeled on Statseeker API object names. A pharmacy-shaped variant of the retail estate. No patient data anywhere in this fixture.",
+  "capabilities": {
+    "prescription-processing": { "revenue_per_hour_usd": 23400, "description": "filling and verifying prescriptions" },
+    "pharmacy-app": { "revenue_per_hour_usd": 5100, "description": "pharmacist workflow application availability" },
+    "inventory": { "revenue_per_hour_usd": 8800, "description": "drug stock visibility and controlled-substance cabinet sync" },
+    "clinical-services": { "revenue_per_hour_usd": 3200, "description": "immunisation and clinic scheduling" }
+  },
+  "services": {
+    "prescription-processing": { "depends": { "links": ["wan-store", "wan-dc"], "devices": ["rx-core-1"] } },
+    "pharmacy-app": { "depends": { "links": ["wan-store"], "external": ["cloudflare.com"] } },
+    "inventory": { "depends": { "links": ["wan-dc"], "devices": ["inv-core-1"] } },
+    "clinical-services": { "depends": { "links": ["wan-store"], "external": ["cloudflare.com"] } }
+  },
+  "sites": [
+    { "id": "pharm-201", "kind": "pharmacy", "city": "Columbus", "links": ["wan-201"] },
+    { "id": "pharm-204", "kind": "pharmacy", "city": "Columbus", "links": ["wan-204"] },
+    { "id": "pharm-209", "kind": "pharmacy", "city": "Cincinnati", "links": ["wan-209"] },
+    { "id": "dc-1", "kind": "distribution-centre", "city": "Columbus", "links": ["wan-dc1"] }
+  ],
+  "devices": [
+    { "id": "gw-201", "type": "cdt_device", "vendor": "Cisco", "model": "ISR1121", "firmware": "17.6.4", "role": "store-gateway", "site": "pharm-201" },
+    { "id": "gw-204", "type": "cdt_device", "vendor": "Cisco", "model": "ISR1121", "firmware": "17.6.4", "role": "store-gateway", "site": "pharm-204" },
+    { "id": "gw-209", "type": "cdt_device", "vendor": "Cisco", "model": "ISR1121", "firmware": "17.9.1", "role": "store-gateway", "site": "pharm-209" },
+    { "id": "rx-core-1", "type": "cdt_device", "vendor": "Dell", "model": "R760", "role": "prescription-server", "site": "dc-1" },
+    { "id": "inv-core-1", "type": "cdt_device", "vendor": "Dell", "model": "R760", "role": "inventory-server", "site": "dc-1" }
+  ],
+  "links": [
+    { "id": "wan-201", "type": "cdt_port", "device": "gw-201", "ifName": "GigabitEthernet0/0/0", "provider": "carrier-ohio", "kind": "wan-store", "sla_ref": "sa-carrier-ohio" },
+    { "id": "wan-204", "type": "cdt_port", "device": "gw-204", "ifName": "GigabitEthernet0/0/0", "provider": "carrier-ohio", "kind": "wan-store", "sla_ref": "sa-carrier-ohio" },
+    { "id": "wan-209", "type": "cdt_port", "device": "gw-209", "ifName": "GigabitEthernet0/0/0", "provider": "carrier-cincy", "kind": "wan-store", "sla_ref": "sa-carrier-cincy" },
+    { "id": "wan-dc1", "type": "cdt_port", "device": "dc1-edge-1", "ifName": "TenGigE0/0/1", "provider": "carrier-ohio", "kind": "wan-dc", "sla_ref": "sa-carrier-ohio" }
+  ],
+  "agreements": [
+    { "id": "sa-carrier-ohio", "provider": "carrier-ohio", "kind": "wan-link", "sla_target_pct": 99.9, "monthly_fee_usd": 21000, "credit_pct": 25, "measurement": "internal-telemetry" },
+    { "id": "sa-carrier-cincy", "provider": "carrier-cincy", "kind": "wan-link", "sla_target_pct": 99.9, "monthly_fee_usd": 9000, "credit_pct": 25, "measurement": "internal-telemetry" },
+    { "id": "sa-cloudflare", "provider": "Cloudflare", "kind": "external-saas", "service": "cloudflare.com", "sla_target_pct": 100, "monthly_fee_usd": 0, "credit_pct": 0, "measurement": "telegraph-external-evidence", "note": "fee/credit figures are placeholders: the demo measures evidence, not a real Cloudflare contract" }
+  ]
+}

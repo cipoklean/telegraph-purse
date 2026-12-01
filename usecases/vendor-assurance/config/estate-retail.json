@@ -1,0 +1,43 @@
+{
+  "estate": "retail-demo",
+  "note": "Simulated telemetry modeled on Statseeker API object names (cdt_device, cdt_port). No real customer data. Revenue figures are stated assumptions for the demo, not real retailer data.",
+  "capabilities": {
+    "payments": { "revenue_per_hour_usd": 41200, "description": "card payment acceptance in stores" },
+    "inventory": { "revenue_per_hour_usd": 9600, "description": "stock visibility and reordering" },
+    "store-connectivity": { "revenue_per_hour_usd": 7300, "description": "store back-office reachability" },
+    "fulfilment": { "revenue_per_hour_usd": 28800, "description": "warehouse and distribution picking" }
+  },
+  "services": {
+    "payments": { "depends": { "external": ["stripe.com"], "links": ["wan-store"] } },
+    "inventory": { "depends": { "links": ["wan-store", "wan-dc"], "devices": ["inv-core-1"] } },
+    "store-connectivity": { "depends": { "links": ["wan-store"] } },
+    "fulfilment": { "depends": { "links": ["wan-dc"], "devices": ["wms-core-1"] } }
+  },
+  "sites": [
+    { "id": "store-114", "kind": "store", "city": "Kansas City", "links": ["wan-114"] },
+    { "id": "store-117", "kind": "store", "city": "Kansas City", "links": ["wan-117"] },
+    { "id": "store-121", "kind": "store", "city": "Wichita", "links": ["wan-121"] },
+    { "id": "store-130", "kind": "store", "city": "Topeka", "links": ["wan-130"] },
+    { "id": "dc-2", "kind": "distribution-centre", "city": "Kansas City", "links": ["wan-dc2"] }
+  ],
+  "devices": [
+    { "id": "gw-114", "type": "cdt_device", "vendor": "Cisco", "model": "ISR4431", "firmware": "17.6.4", "role": "store-gateway", "site": "store-114" },
+    { "id": "gw-117", "type": "cdt_device", "vendor": "Cisco", "model": "ISR4431", "firmware": "17.6.4", "role": "store-gateway", "site": "store-117" },
+    { "id": "gw-121", "type": "cdt_device", "vendor": "Cisco", "model": "ISR4431", "firmware": "17.9.1", "role": "store-gateway", "site": "store-121" },
+    { "id": "gw-130", "type": "cdt_device", "vendor": "Cisco", "model": "ISR4431", "firmware": "17.6.4", "role": "store-gateway", "site": "store-130" },
+    { "id": "inv-core-1", "type": "cdt_device", "vendor": "Dell", "model": "R760", "role": "inventory-server", "site": "dc-2" },
+    { "id": "wms-core-1", "type": "cdt_device", "vendor": "Dell", "model": "R760", "role": "warehouse-management-server", "site": "dc-2" }
+  ],
+  "links": [
+    { "id": "wan-114", "type": "cdt_port", "device": "gw-114", "ifName": "GigabitEthernet0/0/0", "provider": "carrier-north", "kind": "wan-store", "sla_ref": "sa-carrier-north" },
+    { "id": "wan-117", "type": "cdt_port", "device": "gw-117", "ifName": "GigabitEthernet0/0/0", "provider": "carrier-north", "kind": "wan-store", "sla_ref": "sa-carrier-north" },
+    { "id": "wan-121", "type": "cdt_port", "device": "gw-121", "ifName": "GigabitEthernet0/0/0", "provider": "carrier-midwest", "kind": "wan-store", "sla_ref": "sa-carrier-midwest" },
+    { "id": "wan-130", "type": "cdt_port", "device": "gw-130", "ifName": "GigabitEthernet0/0/0", "provider": "carrier-north", "kind": "wan-store", "sla_ref": "sa-carrier-north" },
+    { "id": "wan-dc2", "type": "cdt_port", "device": "dc2-edge-1", "ifName": "TenGigE0/0/1", "provider": "carrier-midwest", "kind": "wan-dc", "sla_ref": "sa-carrier-midwest" }
+  ],
+  "agreements": [
+    { "id": "sa-carrier-north", "provider": "carrier-north", "kind": "wan-link", "sla_target_pct": 99.9, "monthly_fee_usd": 18000, "credit_pct": 25, "measurement": "internal-telemetry" },
+    { "id": "sa-carrier-midwest", "provider": "carrier-midwest", "kind": "wan-link", "sla_target_pct": 99.95, "monthly_fee_usd": 26000, "credit_pct": 25, "measurement": "internal-telemetry" },
+    { "id": "sa-stripe", "provider": "Stripe", "kind": "external-saas", "service": "stripe.com", "sla_target_pct": 99.99, "monthly_fee_usd": 0, "credit_pct": 0, "measurement": "telegraph-external-evidence", "note": "fee/credit figures are placeholders: the demo measures evidence, not a real Stripe contract" }
+  ]
+}
