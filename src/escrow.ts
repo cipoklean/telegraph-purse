@@ -45,14 +45,27 @@ export function wrapFetchWithEscrow(
   transport: typeof fetch,
   account: () => Account,
   checkSpend: (usd: number) => string | null,
+  expectedNetwork = "eip155:11155111",
+  payToAllowlist: string[] = [],
 ): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const res = await transport(input, init);
     if (res.status !== 402) return res;
 
     const esc = (await challengeAccepts(res))?.find((a) => a.scheme === "escrow" && a.extra?.message);
-    const m = esc?.extra?.message?.match(/Amount:\s*(\d+)\s*uUSDC/);
-    if (!esc || !m) return res;
+    if (!esc?.extra?.message) return res;
+
+    // The template is untrusted node input. The amount must be stated exactly once —
+    // a "Max Amount" decoy in front of a large real one must never pass the guard.
+    const amounts = [...esc.extra.message.matchAll(/Amount:\s*(\d+)\s*uUSDC/g)];
+    if (amounts.length !== 1) throw new EscrowBlocked(`the escrow template must state exactly one Amount line, found ${amounts.length}; refusing to sign`);
+    // Sign only for the network this purse is configured for, and only to a payTo the
+    // operator trusts (PURSE_ESCROW_PAYTO, comma-separated) when one is configured.
+    if (esc.network !== expectedNetwork) throw new EscrowBlocked(`escrow network ${esc.network} is not ${expectedNetwork}; refusing to sign`);
+    if (payToAllowlist.length && !payToAllowlist.includes(String(esc.payTo).toLowerCase()))
+      throw new EscrowBlocked(`escrow payTo ${esc.payTo} is not in PURSE_ESCROW_PAYTO; refusing to sign`);
+    if (esc.extra.message.length > 2000) throw new EscrowBlocked("escrow template is implausibly long; refusing to sign");
+    const m = amounts[0];
 
     const blocked = checkSpend(Number(m[1]) / 1e6);
     if (blocked) throw new EscrowBlocked(blocked);
@@ -66,7 +79,7 @@ export function wrapFetchWithEscrow(
       validBefore: String(now + 100),        // the window may not exceed 2 minutes
       nonce: crypto.randomUUID(),            // remembered across nodes; never reuse
     };
-    const message = esc.extra!.message!
+    const message = esc.extra.message
       .replace("{from}", authorization.from)
       .replace("{nonce}", authorization.nonce)
       .replace("{validAfter}", authorization.validAfter)

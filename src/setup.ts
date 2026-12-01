@@ -23,6 +23,8 @@ if (!key) {
     ? env.replace(/^TELEGRAPH_EVM_PRIVATE_KEY=.*$/m, `TELEGRAPH_EVM_PRIVATE_KEY=${key}`)
     : env + `\nTELEGRAPH_EVM_PRIVATE_KEY=${key}\n`;
   fs.writeFileSync(envPath, env, { mode: 0o600 });
+  fs.chmodSync(envPath, 0o600); // mode above is create-only; the key file must never stay loose
+  try { fs.chmodSync(new URL("../", import.meta.url).pathname + ".env", 0o600); } catch { /* no shared .env */ }
   console.log("✓ New burner wallet written to .env (never share this file)");
 } else console.log("✓ Using the wallet already in .env");
 

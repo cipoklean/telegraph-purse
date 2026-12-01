@@ -78,6 +78,35 @@ price watch.
 
 ---
 
+## Security hardening (Dec 1 audit)
+
+An independent manual audit of the payment path (offline PoCs, no real payments) drove
+these fixes, each with a regression test in `test/security-audit.test.ts`:
+
+- **Caps count the signed price, never the node's claimed cost.** The node's figure is
+  kept as `reported_cost_usd` and any disagreement is flagged on the ledger row.
+- **Cap check, signature and ledger write are atomic across processes** (lockfile),
+  so the MCP server and cron scripts cannot pass the same cap at the same time.
+  A process that dies mid-ask leaves a detectable stale lock, and breaking it records
+  a warning row.
+- **Response bodies read inside the timeout** — a slow-drip node cannot stall the queue.
+- **The escrow rail signs only strict templates**: exactly one `Amount:` line, the
+  configured network, an optional operator payTo allow-list (`PURSE_ESCROW_PAYTO`),
+  no implausibly long messages.
+- **Miner- and node-supplied strings are sanitized** before they can reach output or
+  state, so a miner cannot forge alert lines that the agent relays.
+- **A corrupt ledger fails closed** for paid asks instead of undercounting the caps.
+- `.env` permissions are enforced with `chmod` unconditionally (run once:
+  `chmod 600 .env && chmod 700 ~/.telegraph-purse` — done on the reference install).
+
+Known residual limits, honestly: the caps bind what flows through the purse, so the
+documented deployment should not hand the agent a shell in the checkout (a separate OS
+user or container for the MCP server is the strong form); and a node that settles a
+refused escrow signature after an x402 fallback could double-bill — the purse records
+what it signed either way.
+
+---
+
 ## Spending Rules
 
 The purse fails closed. A judge or user can check each rule in `src/purse.ts`

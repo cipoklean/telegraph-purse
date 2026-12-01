@@ -5,7 +5,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createPublicClient, http, erc20Abi, formatUnits } from "viem";
 import { sepolia } from "viem/chains";
 import { config } from "./config.js";
-import { record, spentTodayUsd, spentInWindowUsd, Entry, isoNow, recentPaidFailures } from "./ledger.js";
+import { ledgerUntrustworthy, withLock,  record, spentTodayUsd, spentInWindowUsd, Entry, isoNow, recentPaidFailures } from "./ledger.js";
 
 const b64json = (v: string | null) => {
   if (!v) return undefined;
@@ -149,7 +149,7 @@ function getPaidFetch() {
 }
 
 function getEscrowFetch() {
-  if (!escrowFetch) escrowFetch = wrapFetchWithEscrow(signingTransport, () => account(), checkSpend);
+  if (!escrowFetch) escrowFetch = wrapFetchWithEscrow(signingTransport, () => account(), checkSpend, config.evmNetwork, config.escrowPayTo);
   return escrowFetch;
 }
 
@@ -232,14 +232,20 @@ export async function ask(i: AskInput) {
     record({ ts: isoNow(), status: "blocked", query: i.query, params: i.params, why: i.why, reason });
     throw new BudgetError(reason);
   }
-  // Serialized: the guard reads and the ledger write must be atomic with respect to other asks.
-  return serialize(() => buy(i));
+  // Serialized in this process, then across processes: the cap check, the signature
+  // and the ledger write must be atomic with respect to every other purse process.
+  return serialize(() => withLock(() => buy(i)));
 }
 
 async function buy(i: AskInput) {
   signedUsd = null;
   approvedUsd = null;
   lastBlock = null;
+  const badLedger = ledgerUntrustworthy();
+  if (badLedger) {
+    record({ ts: isoNow(), status: "blocked", intent: i.intent, query: i.query, why: i.why, reason: badLedger });
+    throw new BudgetError(badLedger);
+  }
   const pinnedMiner = minerFor(i);
   const base: Entry = { ts: isoNow(), status: "failed", intent: i.intent, query: i.query, params: i.params, why: i.why, pinned: !!pinnedMiner, ...(pinnedMiner ? { miner_id: pinnedMiner } : {}) };
   const t0 = Date.now();
@@ -281,7 +287,7 @@ async function buy(i: AskInput) {
 
   let text: string;
   try {
-    text = await res.text();
+    text = await withTimeout(() => res.text());
   } catch (e: any) {
     const readError = String(e?.message || e);
     const signed = signedUsdNow();
@@ -322,13 +328,18 @@ async function buy(i: AskInput) {
     ...base, status: "paid",
     intent: receipt?.intent || data.intent || i.intent,
     miner_id: String(data.miner_id ?? receipt?.miner ?? ""), miner_name: data.miner_name,
-    // A paid row must always carry a cost: fall back to the price the purse signed for.
-    cost_usd: [data.cost_usd, receiptUsd, signedUsdNow()].find((v): v is number => typeof v === "number" && Number.isFinite(v)),
+    // Caps must count what the purse signed, never what the node claims back.
+    // The node's figure is kept for comparison and a mismatch is flagged.
+    cost_usd: signedUsdNow() ?? receiptUsd ?? 0,
+    reported_cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : undefined,
     duration_ms: data.duration_ms ?? Date.now() - t0,
     signal_hash: data.signal_hash, receipt_hash: receipt?.receipt_hash,
     tx_hash: receipt?.tx_hash || settle?.transaction, epoch_id: receipt?.epoch_id,
     rail: receipt?.rail, settlement: receipt?.settlement,
   };
+  if (entry.reported_cost_usd !== undefined && entry.cost_usd !== undefined && Math.abs(entry.reported_cost_usd - entry.cost_usd) > 0.000001) {
+    entry.mismatch = `node reports cost_usd ${entry.reported_cost_usd} but the purse signed ${entry.cost_usd}; the signed price counts`;
+  }
   if (entry.intent && entry.miner_id && config.quarantineMiners[entry.intent]?.includes(entry.miner_id)) {
     const reason = `$${entry.cost_usd} was paid but miner ${entry.miner_id} is quarantined for ${entry.intent} by PURSE_QUARANTINE_MINERS, so its answer was discarded`;
     signedUsd = null;
@@ -360,6 +371,6 @@ export async function intentSchema(intent: string) {
 }
 
 export async function verify(signalHash: string) {
-  const r = await fetch(`${config.nodeUrl}/engine/v1/signal/${signalHash}`);
+  const r = await fetch(`${config.nodeUrl}/engine/v1/signal/${encodeURIComponent(signalHash)}`);
   return { status: r.status, body: (await r.text()).slice(0, 4000) };
 }

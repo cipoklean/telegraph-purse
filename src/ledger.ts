@@ -4,7 +4,7 @@ import { config } from "./config.js";
 
 export interface Entry {
   ts: string;
-  status: "paid" | "blocked" | "failed" | "failed_paid";
+  status: "paid" | "blocked" | "failed" | "failed_paid" | "pending";
   intent?: string;
   query?: string;
   params?: Record<string, unknown>;
@@ -22,6 +22,10 @@ export interface Entry {
   reason?: string;
   /** true when the ask named its miner (pin or `miner`), false when the node auto-routed it. */
   pinned?: boolean;
+  /** What the node claimed the call cost; informational only — caps count the signed price. */
+  reported_cost_usd?: number;
+  /** Set when the node's claimed cost and the signed price disagree. */
+  mismatch?: string;
 }
 
 export function record(e: Entry) {
@@ -29,11 +33,30 @@ export function record(e: Entry) {
   fs.appendFileSync(config.ledgerPath, JSON.stringify(e) + "\n");
 }
 
+export interface LedgerRead { entries: Entry[]; corrupt: number; missing: boolean }
+
+/** Reads the ledger and counts corrupt rows instead of dropping them silently:
+ * a corrupt paid row that stopped counting would make the caps fail open. */
+export function readLedger(): LedgerRead {
+  if (!fs.existsSync(config.ledgerPath)) return { entries: [], corrupt: 0, missing: true };
+  let corrupt = 0;
+  const entries: Entry[] = [];
+  for (const line of fs.readFileSync(config.ledgerPath, "utf8").split("\n").filter(Boolean)) {
+    try { entries.push(JSON.parse(line) as Entry); } catch { corrupt++; }
+  }
+  return { entries, corrupt, missing: false };
+}
+
 export function readAll(): Entry[] {
-  if (!fs.existsSync(config.ledgerPath)) return [];
-  return fs.readFileSync(config.ledgerPath, "utf8").split("\n").filter(Boolean)
-    .map((l) => { try { return JSON.parse(l) as Entry; } catch { return undefined; } }) // a corrupt line must not take every tool down
-    .filter((e): e is Entry => e !== undefined);
+  return readLedger().entries;
+}
+
+/** True when the ledger cannot be fully trusted; paid asks must fail closed then. */
+export function ledgerUntrustworthy(): string | null {
+  let read: LedgerRead;
+  try { read = readLedger(); } catch (e) { return `ledger unreadable: ${(e as Error).message}`; }
+  if (read.corrupt) return `ledger has ${read.corrupt} corrupt row(s); caps would undercount, refusing paid asks until it is repaired`;
+  return null;
 }
 
 const p2 = (n: number) => String(n).padStart(2, "0");
@@ -47,12 +70,12 @@ const today = () => isoNow().slice(0, 10);
 const spent = (e: Entry) => e.status === "paid" || e.status === "failed_paid";
 
 export function spentTodayUsd(): number {
-  return readAll().filter((e) => spent(e) && e.ts.startsWith(today())).reduce((s, e) => s + (e.cost_usd || 0), 0);
+  return readAll().filter((e) => spent(e) && e.ts.startsWith(today())).reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0);
 }
 
 /** Spend (paid + failed_paid) inside the last `windowMs`, rolling — not tied to the calendar day. */
 export function spentInWindowUsd(windowMs: number, now = Date.now()): number {
-  return readAll().filter((e) => spent(e) && now - Date.parse(e.ts) < windowMs).reduce((s, e) => s + (e.cost_usd || 0), 0);
+  return readAll().filter((e) => spent(e) && now - Date.parse(e.ts) < windowMs).reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0);
 }
 
 export function summary() {
@@ -103,4 +126,47 @@ export function recentPaidFailures(target: { miner?: string; intent?: string }, 
     .map((e) => Date.parse(e.ts))
     .filter((t) => !isNaN(t) && now - t < windowMs)
     .sort((a, b) => a - b);
+}
+
+/**
+ * Cross-process mutual exclusion for cap-check → sign → record. Without it the
+ * MCP server and the cron scripts each pass the same cap at the same time
+ * (they share nothing but the ledger file). O_EXCL lockfile with a stale
+ * breaker: a holder killed mid-ask cannot deadlock the others.
+ */
+export async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  const lockPath = config.ledgerPath + ".lock";
+  const staleMs = 5 * 60_000;
+  const deadline = Date.now() + 3 * 60_000;
+  fs.mkdirSync(path.dirname(config.ledgerPath), { recursive: true, mode: 0o700 });
+  for (;;) {
+    try {
+      const fd = fs.openSync(lockPath, "wx");
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") throw e;
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > staleMs) {
+          fs.unlinkSync(lockPath); // holder died; take over
+          // A process that dies mid-ask may have signed a payment it never recorded.
+          // The exact cost is unknowable here, but the incident must not be silent.
+          try { record({ ts: isoNow(), status: "failed", reason: "broke a stale purse lock: a previous process died mid-ask, so one signed payment may be unrecorded; check the wallet" }); } catch { /* best effort */ }
+        }
+      } catch { /* raced removal is fine */ }
+      if (Date.now() > deadline) throw new Error("could not take the purse lock within 3 minutes", { cause: e });
+      await new Promise((r) => setTimeout(r, 120 + Math.random() * 200));
+    }
+  }
+  try { return await fn(); } finally { try { fs.unlinkSync(lockPath); } catch { /* already gone */ } }
+}
+
+/** Rewrites one row in place by rewriting the file — small enough that this is fine, and atomic via rename. */
+export function rewriteRows(fn: (entries: Entry[]) => Entry[]) {
+  const read = readLedger();
+  const tmp = config.ledgerPath + ".tmp";
+  fs.writeFileSync(tmp, fn(read.entries).map((e) => JSON.stringify(e)).join("\n") + "\n", { mode: 0o600 });
+  fs.renameSync(tmp, config.ledgerPath);
 }

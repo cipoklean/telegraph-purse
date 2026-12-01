@@ -20,6 +20,12 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+/** Miner- and node-supplied strings are untrusted: strip control characters and
+ * newlines (which can forge alert lines Hermes relays verbatim) and cap the length. */
+export function clean(s, max = 60) {
+  return String(s ?? "").split("").map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ? " " : c).join("").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
 export const DEFAULT_VERIFY_MINERS = ["190069", "9107", "190070", "190064"];
 // The first three have answered paid asks for this wallet in November; 190064
 // is a code-mapped CRYPTO_PRICE_USD miner.
@@ -227,7 +233,7 @@ function receiptOf(res) {
   const r = res?.receipt || {};
   return {
     miner_id: r.miner_id === undefined || r.miner_id === null ? "" : String(r.miner_id),
-    miner_name: r.miner_name || "miner",
+    miner_name: clean(r.miner_name || "miner"),
     cost_usd: Number(r.cost_usd) || 0,
     receipt_hash: r.receipt_hash || "",
     epoch_id: r.epoch_id,

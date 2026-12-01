@@ -21,7 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { inQuietHours, notify } from "./watcher.js";
+import { inQuietHours, notify, clean } from "./watcher.js";
 
 export const DEFAULTS = {
   config: null,
@@ -242,7 +242,7 @@ export async function runTick(pack, opts, deps) {
       });
       spend(a.receipt);
       return {
-        ok: true, role, miner_id: a.receipt.miner_id || miner, miner_name: a.receipt.miner_name || "",
+        ok: true, role, miner_id: /^[\w-]{1,40}$/.test(String(a.receipt.miner_id || miner)) ? String(a.receipt.miner_id || miner) : "unknown", miner_name: clean(a.receipt.miner_name || ""),
         cost_usd: a.receipt.cost_usd, receipt_hash: a.receipt.receipt_hash, epoch_id: a.receipt.epoch_id,
         result: a.result, ms: Date.now() - t0,
       };
@@ -622,7 +622,7 @@ export function renderTick(tick, hermes = false) {
   lines.push(`FLEET ${tick.status} — ${tick.label} at ${tick.now}`);
   for (const c of tick.checks) {
     if (c.type === "sweep" && c.sweep) {
-      const parts = c.sweep.observations.map((o) => `${o.miner_name || o.miner_id}: ${o.ok ? (o.value ?? "incomplete") + (o.deviates ? " (deviates)" : "") + (o.expect_match === false ? " (wrong)" : "") : "no answer"}`);
+      const parts = c.sweep.observations.map((o) => `${clean(o.miner_name || o.miner_id)}: ${o.ok ? clean(String(o.value ?? "incomplete"), 40) + (o.deviates ? " (deviates)" : "") + (o.expect_match === false ? " (wrong)" : "") : "no answer"}`);
       lines.push(`  sweep ${c.label}: ${parts.join(" | ")}`);
     } else if (c.status === "SKIPPED") {
       lines.push(`  ${c.label}: skipped (tick buy cap)`);
