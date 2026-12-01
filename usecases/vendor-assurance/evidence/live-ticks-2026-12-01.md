@@ -65,3 +65,14 @@ failure statistics accumulate in the state file every tick and feed `--report`.
 
 The 3 paid failures ($0.03) are themselves a measured result: 7.5% of today's spend
 bought nothing, and exactly which miners caused it is now on record.
+
+## Cron-fired chain tick — 21:30 WAT (20:30 UTC), the caps in production
+
+The first cron-fired chain tick landed 8 minutes after the manual evidence tick,
+so the rolling $0.10/10-minute window still held that tick's $0.09. Result, all
+recorded in the ledger: the first buy (validator 1, Lodestar — correct 32 ETH,
+rotation advanced as designed) succeeded; the remaining six buys were **blocked
+before payment** (`$0.0000 left of $0.1 per 10 min`), cost nothing, and the
+script gate correctly returned `wakeAgent=false` — Hermes never woke the model
+and nothing was sent. This is the budget enforcement doing exactly its job under
+real unattended operation.
