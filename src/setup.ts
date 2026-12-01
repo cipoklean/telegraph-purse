@@ -8,25 +8,19 @@ import { fileURLToPath } from "node:url";
 import { createPublicClient, createWalletClient, http, erc20Abi, formatEther, formatUnits, parseUnits } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
+import { ensureEnvFile } from "./envfile.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const envPath = path.join(root, ".env");
 const MINT_USDC = "5";
 
 // 1. .env and burner wallet
-if (!fs.existsSync(envPath)) fs.copyFileSync(path.join(root, ".env.example"), envPath);
-let env = fs.readFileSync(envPath, "utf8");
-let key = env.match(/^TELEGRAPH_EVM_PRIVATE_KEY=(0x[0-9a-fA-F]{64})\s*$/m)?.[1];
-if (!key) {
-  key = generatePrivateKey();
-  env = /^TELEGRAPH_EVM_PRIVATE_KEY=.*$/m.test(env)
-    ? env.replace(/^TELEGRAPH_EVM_PRIVATE_KEY=.*$/m, `TELEGRAPH_EVM_PRIVATE_KEY=${key}`)
-    : env + `\nTELEGRAPH_EVM_PRIVATE_KEY=${key}\n`;
-  fs.writeFileSync(envPath, env, { mode: 0o600 });
-  fs.chmodSync(envPath, 0o600); // mode above is create-only; the key file must never stay loose
-  try { fs.chmodSync(new URL("../", import.meta.url).pathname + ".env", 0o600); } catch { /* no shared .env */ }
-  console.log("✓ New burner wallet written to .env (never share this file)");
-} else console.log("✓ Using the wallet already in .env");
+const envFile = ensureEnvFile(root, generatePrivateKey);
+const key = envFile.key;
+console.log(envFile.generated
+  ? "✓ New burner wallet written to .env (never share this file)"
+  : "✓ Using the wallet already in .env");
+const env = fs.readFileSync(envPath, "utf8");
 
 const account = privateKeyToAccount(key as `0x${string}`);
 const usdc = ((env.match(/^USDC_ADDRESS=(0x[0-9a-fA-F]{40})/m)?.[1]) || "0xcc194e1a843B658526D0D5C431f670028582Ae17") as `0x${string}`;

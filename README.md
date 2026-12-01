@@ -27,8 +27,8 @@ person needs before letting an agent spend:
 
 1. **Caps** — a per-call and a daily limit, checked *after* Telegraph's price
    challenge and *before* anything is signed. A second hard per-payment cap sits
-   inside the x402 client; on the escrow rail the signed amount is read verbatim
-   off the node's own challenge template, so the pre-sign guard is the fence.
+   inside the x402 client; on the escrow rail the purse signs only the exact
+   Telegraph template, and the pre-sign guard reads its single Amount line.
 2. **Policy** — a Hermes skill that only buys live facts (prices, weather now,
    fresh search) and requires a one-line `why` for every purchase.
 3. **Receipts** — every purchase, block and failure lands in a local ledger with
@@ -81,29 +81,41 @@ price watch.
 ## Security hardening (Dec 1 audit)
 
 An independent manual audit of the payment path (offline PoCs, no real payments) drove
-these fixes, each with a regression test in `test/security-audit.test.ts`:
+these fixes. They are covered by `test/purse.test.ts` and `test/security-audit.test.ts`:
 
 - **Caps count the signed price, never the node's claimed cost.** The node's figure is
   kept as `reported_cost_usd` and any disagreement is flagged on the ledger row.
-- **Cap check, signature and ledger write are atomic across processes** (lockfile),
-  so the MCP server and cron scripts cannot pass the same cap at the same time.
-  A process that dies mid-ask leaves a detectable stale lock, and breaking it records
-  a warning row.
-- **Response bodies read inside the timeout** — a slow-drip node cannot stall the queue.
-- **The escrow rail signs only strict templates**: exactly one `Amount:` line, the
-  configured network, an optional operator payTo allow-list (`PURSE_ESCROW_PAYTO`),
-  no implausibly long messages.
-- **Miner- and node-supplied strings are sanitized** before they can reach output or
-  state, so a miner cannot forge alert lines that the agent relays.
-- **A corrupt ledger fails closed** for paid asks instead of undercounting the caps.
-- `.env` permissions are enforced with `chmod` unconditionally (run once:
-  `chmod 600 .env && chmod 700 ~/.telegraph-purse` — done on the reference install).
+- **A pending reservation row is written before any signed request leaves.** It counts
+  toward the daily and rolling caps until its final row lands, so a process killed
+  mid-ask stays counted instead of freeing its budget.
+- **The cross-process lock uses the ledger's canonical path and an owner token.** A
+  dead holder on the same host is detected by pid; otherwise the lock is broken only
+  after its age passes the stale limit. Break and release compare the owner token, so
+  one process cannot remove another process's fresh lock.
+- **The request and the response-body read are each bounded by `PURSE_TIMEOUT_MS`.**
+  A hung body becomes `failed_paid` when a payment was signed.
+- **The escrow rail signs only the exact Telegraph template.** Pay To, network,
+  amount and resource are cross-checked against the 402 accepts entry. The default
+  `PURSE_ESCROW_PAYTO` is the devnode escrow Diamond; explicitly empty disables the
+  payTo check.
+- **Receipt ids are validated, while names and error bodies are stripped of control
+  and format characters.** Watcher and fleet output clean them again, and the
+  watcher's stored reference is cleaned when state written before the fix is loaded.
+- **Fleet miner scoreboards use prototype-safe objects**, so miner ids such as
+  `__proto__` cannot alter shared object prototypes.
+- **A corrupt ledger fails closed.** If writing the final ledger row fails after a
+  payment was signed, the error is reported as a paid failure and the pending
+  reservation continues to count.
+- **`.env` is chmod 600 before a key is written**, and an existing key file is
+  repaired to the same mode.
 
-Known residual limits, honestly: the caps bind what flows through the purse, so the
-documented deployment should not hand the agent a shell in the checkout (a separate OS
-user or container for the MCP server is the strong form); and a node that settles a
-refused escrow signature after an x402 fallback could double-bill — the purse records
-what it signed either way.
+Residual limits, honestly: a same-user shell can read the key or delete the ledger,
+and deleting the ledger resets the caps. The bundled skill's "run a watch tick" uses
+the terminal tool, which is a convenience outside that boundary; drop it and the
+terminal toolset for the strong form. A refused escrow signature followed by an x402
+fallback is recorded as `refused_escrow_usd` but not counted, which relies on the node
+not billing refused escrow signatures. Dead-holder lock detection works per host;
+across hosts or containers it falls back to the lock's age.
 
 ---
 
@@ -378,6 +390,7 @@ schedules nothing; the job exists only if you create it.
 | `PURSE_PIN_MINERS` | `WEATHER_CHECK_TEMPERATURE=20260821` | `intent=minerId` pairs sent to one miner via `/engine/v1/ask/{miner}`, still paid through Telegraph. Empty = auto-route |
 | `PURSE_LEDGER` | `~/.telegraph-purse/ledger.jsonl` | Where receipts are written |
 | `PURSE_SCHEME` | `escrow` | Payment rail: `escrow` (sign per call, settle per epoch; no facilitator; x402 fallback), `x402` (per-call on-chain), `escrow-only` (never fall back) |
+| `PURSE_ESCROW_PAYTO` | devnode escrow Diamond | Comma-separated payTo allow-list for escrow templates; explicitly empty disables the check (not recommended) |
 | `TELEGRAPH_NODE_URL` | `https://devnode.telegraphprotocol.com` | Telegraph node |
 
 Hermes can add its own per-session limit on top, in the same `purse:` entry. With

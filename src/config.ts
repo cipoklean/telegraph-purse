@@ -7,7 +7,7 @@ const num = (v: string | undefined, d: number) => (v && !isNaN(Number(v)) ? Numb
 export const config = {
   nodeUrl: (process.env.TELEGRAPH_NODE_URL || "https://devnode.telegraphprotocol.com").replace(/\/$/, ""),
   privateKey: process.env.TELEGRAPH_EVM_PRIVATE_KEY || "",
-  escrowPayTo: (process.env.PURSE_ESCROW_PAYTO || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
+  escrowPayTo: (process.env.PURSE_ESCROW_PAYTO ?? "0x72a70e949362670bf8bcead24efc5b8f950aa08b").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
   evmNetwork: (process.env.EVM_NETWORK || "eip155:11155111") as `${string}:${string}`,
   rpcUrl: process.env.SEPOLIA_RPC || "https://ethereum-sepolia-rpc.publicnode.com",
   usdc: (process.env.USDC_ADDRESS || "0xcc194e1a843B658526D0D5C431f670028582Ae17") as `0x${string}`,

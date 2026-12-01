@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { config } from "./config.js";
 
 export interface Entry {
@@ -16,7 +18,7 @@ export interface Entry {
   signal_hash?: string;
   receipt_hash?: string;
   tx_hash?: string;
-  epoch_id?: number;
+  epoch_id?: number | string;
   rail?: string;
   settlement?: string;
   reason?: string;
@@ -26,10 +28,14 @@ export interface Entry {
   reported_cost_usd?: number;
   /** Set when the node's claimed cost and the signed price disagree. */
   mismatch?: string;
+  /** Correlates the pending reservation and final row(s) of one ask. */
+  reservation?: string;
+  /** Informational: an escrow signature the node refused before x402 succeeded. Not counted as spend. */
+  refused_escrow_usd?: number;
 }
 
 export function record(e: Entry) {
-  fs.mkdirSync(path.dirname(config.ledgerPath), { recursive: true });
+  fs.mkdirSync(path.dirname(config.ledgerPath), { recursive: true, mode: 0o700 });
   fs.appendFileSync(config.ledgerPath, JSON.stringify(e) + "\n");
 }
 
@@ -67,19 +73,41 @@ export function isoNow(): string {
 }
 const today = () => isoNow().slice(0, 10);
 
-const spent = (e: Entry) => e.status === "paid" || e.status === "failed_paid";
+const settled = (e: Entry) => e.status === "paid" || e.status === "failed_paid";
 
-export function spentTodayUsd(): number {
-  return readAll().filter((e) => spent(e) && e.ts.startsWith(today())).reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0);
+/** Latest pending row for every reservation that has no non-pending row yet. */
+export function unresolvedPending(entries = readAll()): Entry[] {
+  const resolved = new Set(entries.filter((e) => e.status !== "pending" && e.reservation).map((e) => e.reservation));
+  const latest = new Map<string, Entry>();
+  for (const e of entries) {
+    if (e.status === "pending" && e.reservation && !resolved.has(e.reservation)) latest.set(e.reservation, e);
+  }
+  return [...latest.values()];
 }
 
-/** Spend (paid + failed_paid) inside the last `windowMs`, rolling — not tied to the calendar day. */
+/** Receipts hide superseded pending rows but keep unresolved reservations visible. */
+export function visibleRows(entries: Entry[]): Entry[] {
+  const resolved = new Set(entries.filter((e) => e.status !== "pending" && e.reservation).map((e) => e.reservation));
+  return entries.filter((e) => e.status !== "pending" || !e.reservation || !resolved.has(e.reservation));
+}
+
+const spendRows = (entries: Entry[]) => [
+  ...entries.filter((e) => settled(e)),
+  ...unresolvedPending(entries),
+];
+
+export function spentTodayUsd(): number {
+  return spendRows(readAll()).filter((e) => e.ts.startsWith(today())).reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0);
+}
+
+/** Spend (settled plus unresolved reservations) inside the last `windowMs`, rolling. */
 export function spentInWindowUsd(windowMs: number, now = Date.now()): number {
-  return readAll().filter((e) => spent(e) && now - Date.parse(e.ts) < windowMs).reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0);
+  return spendRows(readAll()).filter((e) => now - Date.parse(e.ts) < windowMs).reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0);
 }
 
 export function summary() {
   const all = readAll();
+  const pending = unresolvedPending(all);
   const paid = all.filter((e) => e.status === "paid");
   const byIntent: Record<string, { calls: number; usd: number; avg_ms: number }> = {};
   for (const e of paid) {
@@ -101,7 +129,9 @@ export function summary() {
     blocked_calls: all.filter((e) => e.status === "blocked").length,
     failed_calls: all.filter((e) => e.status === "failed").length,
     failed_paid_calls: all.filter((e) => e.status === "failed_paid").length,
-    total_usd: +all.filter(spent).reduce((s, e) => s + (e.cost_usd || 0), 0).toFixed(6),
+    pending_unresolved: pending.length,
+    pending_unresolved_usd: +pending.reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0).toFixed(6),
+    total_usd: +all.filter(settled).reduce((s, e) => s + (e.cost_usd || 0), 0).toFixed(6),
     by_intent: byIntent,
   };
 }
@@ -128,45 +158,67 @@ export function recentPaidFailures(target: { miner?: string; intent?: string }, 
     .sort((a, b) => a - b);
 }
 
+/** Canonical lock path: ledger symlinks cannot evade mutual exclusion by spelling the file differently. */
+export function lockPathFor(ledgerPath: string): string {
+  const real = fs.existsSync(ledgerPath)
+    ? fs.realpathSync(ledgerPath)
+    : path.join(fs.realpathSync(path.dirname(ledgerPath)), path.basename(ledgerPath));
+  return real + ".lock";
+}
+
 /**
- * Cross-process mutual exclusion for cap-check → sign → record. Without it the
- * MCP server and the cron scripts each pass the same cap at the same time
- * (they share nothing but the ledger file). O_EXCL lockfile with a stale
- * breaker: a holder killed mid-ask cannot deadlock the others.
+ * Cross-process mutual exclusion for cap-check → sign → record. The owner token
+ * makes break and release compare-and-delete; a pid that already exited on this
+ * host is dead immediately, while an unresponsive or foreign-host holder falls
+ * back to the lock's age.
  */
-export async function withLock<T>(fn: () => Promise<T>): Promise<T> {
-  const lockPath = config.ledgerPath + ".lock";
-  const staleMs = 5 * 60_000;
-  const deadline = Date.now() + 3 * 60_000;
+export async function withLock<T>(fn: () => Promise<T>, opts: { staleMs?: number; waitMs?: number } = {}): Promise<T> {
   fs.mkdirSync(path.dirname(config.ledgerPath), { recursive: true, mode: 0o700 });
+  const lockPath = lockPathFor(config.ledgerPath);
+  const staleMs = opts.staleMs ?? 4 * config.timeoutMs + 60_000;
+  const waitMs = opts.waitMs ?? staleMs + 60_000;
+  const deadline = Date.now() + waitMs;
+  const own = `${os.hostname()} ${process.pid} ${randomUUID()}`;
   for (;;) {
     try {
-      const fd = fs.openSync(lockPath, "wx");
-      fs.writeSync(fd, String(process.pid));
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      fs.writeSync(fd, own);
       fs.closeSync(fd);
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") throw e;
-      try {
-        const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > staleMs) {
-          fs.unlinkSync(lockPath); // holder died; take over
-          // A process that dies mid-ask may have signed a payment it never recorded.
-          // The exact cost is unknowable here, but the incident must not be silent.
-          try { record({ ts: isoNow(), status: "failed", reason: "broke a stale purse lock: a previous process died mid-ask, so one signed payment may be unrecorded; check the wallet" }); } catch { /* best effort */ }
+      let content: string;
+      try { content = fs.readFileSync(lockPath, "utf8"); } catch { continue; } // removed in a race
+      const [host, pidText] = content.split(" ");
+      const pid = Number(pidText);
+      let dead = false;
+      if (host === os.hostname() && Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 0); } catch (err) {
+          dead = (err as NodeJS.ErrnoException)?.code !== "EPERM";
         }
-      } catch { /* raced removal is fine */ }
-      if (Date.now() > deadline) throw new Error("could not take the purse lock within 3 minutes", { cause: e });
-      await new Promise((r) => setTimeout(r, 120 + Math.random() * 200));
+      }
+      let age: number;
+      try { age = Date.now() - fs.statSync(lockPath).mtimeMs; } catch { continue; }
+      const stale = !dead && age > staleMs;
+      if (dead || stale) {
+        try {
+          if (fs.readFileSync(lockPath, "utf8") === content) fs.unlinkSync(lockPath);
+        } catch { /* raced removal is fine */ }
+        try {
+          record({
+            ts: isoNow(), status: "failed",
+            reason: `broke the purse lock left by ${dead ? "dead" : "unresponsive"} process ${pidText || "unknown"}; any payment it signed stays counted through its pending row`,
+          });
+        } catch { /* best effort */ }
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(`could not take the purse lock within ${Math.round(waitMs / 1000)} s; held by process ${pidText || "unknown"}`, { cause: e });
+      await new Promise((r) => setTimeout(r, 100 + Math.random() * 200));
     }
   }
-  try { return await fn(); } finally { try { fs.unlinkSync(lockPath); } catch { /* already gone */ } }
-}
-
-/** Rewrites one row in place by rewriting the file — small enough that this is fine, and atomic via rename. */
-export function rewriteRows(fn: (entries: Entry[]) => Entry[]) {
-  const read = readLedger();
-  const tmp = config.ledgerPath + ".tmp";
-  fs.writeFileSync(tmp, fn(read.entries).map((e) => JSON.stringify(e)).join("\n") + "\n", { mode: 0o600 });
-  fs.renameSync(tmp, config.ledgerPath);
+  try {
+    return await fn();
+  } finally {
+    try { if (fs.readFileSync(lockPath, "utf8") === own) fs.unlinkSync(lockPath); } catch { /* already gone or foreign */ }
+  }
 }

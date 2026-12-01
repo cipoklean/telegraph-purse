@@ -23,7 +23,19 @@ import { pathToFileURL } from "node:url";
 /** Miner- and node-supplied strings are untrusted: strip control characters and
  * newlines (which can forge alert lines Hermes relays verbatim) and cap the length. */
 export function clean(s, max = 60) {
-  return String(s ?? "").split("").map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ? " " : c).join("").replace(/\s+/g, " ").trim().slice(0, max);
+  const flat = String(s ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+  return Array.from(flat).slice(0, max).join("");
+}
+
+export function safeId(v, max = 100) {
+  const s = String(v ?? "");
+  return s.length <= max && /^[A-Za-z0-9][\w.:-]*$/.test(s) ? s : "";
+}
+
+export function safeEpoch(v) {
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
+  if (typeof v === "string" && /^\d{1,15}$/.test(v)) return v;
+  return undefined;
 }
 
 export const DEFAULT_VERIFY_MINERS = ["190069", "9107", "190070", "190064"];
@@ -232,12 +244,12 @@ function validPrice(res) {
 function receiptOf(res) {
   const r = res?.receipt || {};
   return {
-    miner_id: r.miner_id === undefined || r.miner_id === null ? "" : String(r.miner_id),
+    miner_id: safeId(r.miner_id),
     miner_name: clean(r.miner_name || "miner"),
     cost_usd: Number(r.cost_usd) || 0,
-    receipt_hash: r.receipt_hash || "",
-    epoch_id: r.epoch_id,
-    signal_hash: r.signal_hash,
+    receipt_hash: safeId(r.receipt_hash),
+    epoch_id: safeEpoch(r.epoch_id),
+    signal_hash: safeId(r.signal_hash),
   };
 }
 
@@ -264,7 +276,7 @@ async function attemptAsk(deps, symbol, role, miner, why, attempts) {
     return { res, receipt, price, attempt };
   } catch (e) {
     const kind = deps.classify(e);
-    attempts.push({ role, miner: miner || "auto", ok: false, kind, error: String(e?.message || e) });
+    attempts.push({ role, miner: miner || "auto", ok: false, kind, error: clean(String(e?.message || e), 300) });
     return { error: e, kind, attempt: attempts[attempts.length - 1] };
   }
 }
@@ -307,6 +319,11 @@ export async function runTick(opts, deps) {
   const key = `CRYPTO_PRICE_USD:${symbol}`;
   const prior = state.watches[key] || {};
   const oldReference = prior.reference;
+  if (oldReference) {
+    oldReference.miner_name = clean(oldReference.miner_name || "");
+    oldReference.miner_id = safeId(oldReference.miner_id);
+    oldReference.receipt_hashes = (oldReference.receipt_hashes || []).map(safeId).filter(Boolean);
+  }
   const held = Array.isArray(prior.held) ? [...prior.held] : [];
   const events = Array.isArray(prior.events) ? [...prior.events] : [];
   let lastAlert = prior.last_alert ? { ...prior.last_alert } : null;

@@ -21,7 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { inQuietHours, notify, clean } from "./watcher.js";
+import { inQuietHours, notify, clean, safeId, safeEpoch } from "./watcher.js";
 
 export const DEFAULTS = {
   config: null,
@@ -36,6 +36,8 @@ const STATE_VERSION = 1;
 const MAX_EVENTS = 60;
 const MAX_HELD = 8;
 const MAX_OBSERVATIONS = 200;
+
+const boardOf = (cs) => (cs.miners = cs.miners && Object.getPrototypeOf(cs.miners) === null ? cs.miners : Object.assign(Object.create(null), cs.miners || {}));
 
 export const USAGE = `Telegraph Purse fleet watch: one opt-in testnet tick over a pack of checks.
 
@@ -242,8 +244,8 @@ export async function runTick(pack, opts, deps) {
       });
       spend(a.receipt);
       return {
-        ok: true, role, miner_id: /^[\w-]{1,40}$/.test(String(a.receipt.miner_id || miner)) ? String(a.receipt.miner_id || miner) : "unknown", miner_name: clean(a.receipt.miner_name || ""),
-        cost_usd: a.receipt.cost_usd, receipt_hash: a.receipt.receipt_hash, epoch_id: a.receipt.epoch_id,
+        ok: true, role, miner_id: safeId(a.receipt.miner_id || miner) || "unknown", miner_name: clean(a.receipt.miner_name || ""),
+        cost_usd: a.receipt.cost_usd, receipt_hash: safeId(a.receipt.receipt_hash), epoch_id: safeEpoch(a.receipt.epoch_id),
         result: a.result, ms: Date.now() - t0,
       };
     } catch (e) {
@@ -255,7 +257,7 @@ export async function runTick(pack, opts, deps) {
         const m = msg.match(/\$(\d+(?:\.\d+)?)/);
         if (m) { tick.totalCostUsd += Number(m[1]); tick.paidCount++; }
       }
-      return { ok: false, role, miner_id: miner, error: msg.slice(0, 220), ms: Date.now() - t0, paidFailure: paid };
+      return { ok: false, role, miner_id: safeId(miner) || "unknown", error: clean(msg, 220), ms: Date.now() - t0, paidFailure: paid };
     }
   };
 
@@ -290,8 +292,8 @@ export async function runTick(pack, opts, deps) {
         }
         observations.push(observation);
         // Per-miner rolling scoreboard.
-        cs.miners = cs.miners || {};
-        const ms = (cs.miners[observation.miner_id] = cs.miners[observation.miner_id] || { asks: 0, answered: 0, expect_hits: 0, expect_checks: 0, deviations: 0, total_ms: 0, total_cost: 0 });
+        const miners = boardOf(cs);
+        const ms = (miners[observation.miner_id] = miners[observation.miner_id] || { asks: 0, answered: 0, expect_hits: 0, expect_checks: 0, deviations: 0, total_ms: 0, total_cost: 0 });
         ms.asks++;
         ms.total_cost = Math.round(((ms.total_cost || 0) + (observation.cost_usd || 0)) * 1e6) / 1e6;
         if (r.ok) { ms.answered++; ms.total_ms += r.ms; }
@@ -308,7 +310,7 @@ export async function runTick(pack, opts, deps) {
         for (const o of observations) {
           if (o.ok && o.value !== null && consensus && consensus[1] > 1 && JSON.stringify(o.value) !== consensus[0]) {
             o.deviates = true;
-            cs.miners[o.miner_id].deviations++;
+            boardOf(cs)[o.miner_id].deviations++;
           }
         }
         cs.observations = cs.observations || [];
@@ -330,8 +332,7 @@ export async function runTick(pack, opts, deps) {
     out.primary = primary;
     if (!primary.ok) {
       out.status = "FAILED";
-      cs.miners = cs.miners || {};
-      const fms = (cs.miners[primary.miner_id] = cs.miners[primary.miner_id] || { asks: 0, answered: 0, incomplete: 0, failed: 0, total_ms: 0, total_cost: 0 });
+      const fms = (boardOf(cs)[primary.miner_id] = boardOf(cs)[primary.miner_id] || { asks: 0, answered: 0, incomplete: 0, failed: 0, total_ms: 0, total_cost: 0 });
       fms.asks++;
       fms.failed = (fms.failed || 0) + 1;
       fms.total_cost = Math.round(((fms.total_cost || 0) + (primary.cost_usd || 0)) * 1e6) / 1e6;
@@ -344,8 +345,7 @@ export async function runTick(pack, opts, deps) {
     out.triggered = evaluation.triggered;
     // Per-miner answer quality for watched checks too: an assurance report that
     // only scores sweeps would miss the miners the alerts themselves rely on.
-    cs.miners = cs.miners || {};
-    const pms = (cs.miners[primary.miner_id] = cs.miners[primary.miner_id] || { asks: 0, answered: 0, incomplete: 0, failed: 0, total_ms: 0, total_cost: 0 });
+    const pms = (boardOf(cs)[primary.miner_id] = boardOf(cs)[primary.miner_id] || { asks: 0, answered: 0, incomplete: 0, failed: 0, total_ms: 0, total_cost: 0 });
     pms.asks++;
     pms.answered++;
     pms.total_ms += primary.ms || 0;
@@ -372,7 +372,7 @@ export async function runTick(pack, opts, deps) {
     const verifier = await buy(check, verifyMiner, "verify");
     out.verifier = verifier;
     { // verifier answers count toward that miner's quality record too
-      const vms = (cs.miners[verifier.miner_id] = cs.miners[verifier.miner_id] || { asks: 0, answered: 0, incomplete: 0, failed: 0, total_ms: 0, total_cost: 0 });
+      const vms = (boardOf(cs)[verifier.miner_id] = boardOf(cs)[verifier.miner_id] || { asks: 0, answered: 0, incomplete: 0, failed: 0, total_ms: 0, total_cost: 0 });
       vms.asks++;
       if (verifier.ok) { vms.answered++; } else { vms.failed = (vms.failed || 0) + 1; }
       vms.total_ms += verifier.ms || 0;

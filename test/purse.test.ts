@@ -28,6 +28,7 @@ process.env.PURSE_DAILY_CAP_USD = "0.5";
 process.env.PURSE_TIMEOUT_MS = "1000";
 process.env.PURSE_ALLOWED_INTENTS = "";
 process.env.PURSE_PIN_MINERS = "";
+process.env.PURSE_ESCROW_PAYTO = PAY_TO;
 
 // Tripwire: if anything here reaches the real network, that is a test bug, not a
 // slow test. Replaced before the modules under test are imported so the default
@@ -43,6 +44,8 @@ globalThis.fetch = ((input: unknown) => {
 const purse = await import("../src/purse.js");
 const { config } = await import("../src/config.js");
 const ledger = await import("../src/ledger.js");
+// Pending reservation rows are an implementation detail; most legacy assertions inspect the visible final rows.
+const visibleRows = () => ledger.visibleRows(ledger.readAll());
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -170,7 +173,7 @@ test("valid paid response records a paid receipt and returns the answer", async 
   assert.equal(out.result, "42");
   assert.equal(out.receipt.status, "paid");
   assert.equal(out.receipt.cost_usd, 0.05);
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "paid");
   assert.equal(ledger.spentTodayUsd(), 0.05);
@@ -191,7 +194,7 @@ test("malformed 200 JSON after signing records failed_paid and throws PaidFailur
   assert.match(err.message, /0\.05/);
   assert.match(err.message, /not established|unknown/i);
 
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "failed_paid");
   assert.equal(rows[0].cost_usd, 0.05);
@@ -211,7 +214,7 @@ test("HTTP 5xx after signing with a PAYMENT-RESPONSE header records failed_paid 
   const err = await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", why: "live price" }));
 
   assert.ok(err instanceof purse.PaidFailureError, `expected PaidFailureError, got ${err.name}: ${err.message}`);
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "failed_paid");
   assert.equal(rows[0].cost_usd, 0.05);
@@ -232,7 +235,7 @@ test("response body read failure after signing is recorded as failed_paid, not a
   const err = await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", why: "live price" }));
 
   assert.ok(err instanceof purse.PaidFailureError, `expected PaidFailureError, got ${err.name}: ${err.message}`);
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "failed_paid");
   assert.equal(rows[0].cost_usd, 0.05);
@@ -249,7 +252,7 @@ test("pre-signing network failure is recorded as failed with no cost", async () 
 
   assert.ok(!(err instanceof purse.PaidFailureError), "nothing was signed, so this is not a paid failure");
   assert.ok(!(err instanceof purse.BudgetError), "a network failure is not a budget block");
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "failed");
   assert.equal(rows[0].cost_usd, undefined);
@@ -272,7 +275,7 @@ test("post-signing timeout records the signed amount as failed_paid and never ca
 
   assert.ok(err instanceof purse.PaidFailureError, `expected PaidFailureError, got ${err.name}: ${err.message}`);
   assert.match(err.message, /0\.05/);
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "failed_paid");
   assert.equal(rows[0].cost_usd, 0.05);
@@ -307,7 +310,7 @@ test("concurrent asks never overspend one purchase's remaining daily budget", as
   assert.equal(paid.length, 1, "exactly one purchase should be allowed in the budget");
   assert.equal(blocked.length, 1, "the other ask must be refused by the daily cap");
 
-  const rows = ledger.readAll().filter((r) => r.status === "paid" || r.status === "failed_paid");
+  const rows = visibleRows().filter((r) => r.status === "paid" || r.status === "failed_paid");
   assert.equal(rows.length, 1);
   assert.equal(ledger.spentTodayUsd(), 0.05);
   assert.ok(ledger.spentTodayUsd() <= config.dailyCapUsd, "spend must not exceed the daily cap");
@@ -347,7 +350,7 @@ test("per-call refusal blocks before signing and never lets a signature leave", 
 
   assert.ok(err instanceof purse.BudgetError, `expected BudgetError, got ${err.name}: ${err.message}`);
   assert.equal(t.calls.includes("paid"), false, "no signed request may be sent");
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
   assert.equal(ledger.spentTodayUsd(), 0);
@@ -364,7 +367,7 @@ test("daily-cap refusal blocks before signing", async () => {
   assert.ok(err instanceof purse.BudgetError, `expected BudgetError, got ${err.name}: ${err.message}`);
   assert.match(err.message, /remaining budget/);
   assert.equal(t.calls.includes("paid"), false, "no signed request may be sent");
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows[rows.length - 1].status, "blocked");
   assert.equal(ledger.spentTodayUsd(), 0.05);
 });
@@ -384,7 +387,7 @@ test("rolling-window cap blocks before signing even with daily budget left", asy
   assert.ok(err instanceof purse.BudgetError, `expected BudgetError, got ${err.name}: ${err.message}`);
   assert.match(err.message, /rolling cap/);
   assert.equal(t.calls.includes("paid"), false, "no signed request may be sent");
-  assert.equal(ledger.readAll().at(-1)!.status, "blocked");
+  assert.equal(visibleRows().at(-1)!.status, "blocked");
 });
 
 test("spend older than the window no longer counts toward the rolling cap", async () => {
@@ -427,7 +430,7 @@ test("a purchase without a why is refused before signing", async () => {
 
   assert.ok(err instanceof purse.PolicyError, `expected PolicyError, got ${err.name}: ${err.message}`);
   assert.deepEqual(t.calls, [], "nothing may be sent when the why is missing");
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
   assert.equal(ledger.spentTodayUsd(), 0);
@@ -441,7 +444,7 @@ test("a whitespace-only why is refused before signing", async () => {
 
   assert.ok(err instanceof purse.PolicyError, `expected PolicyError, got ${err.name}: ${err.message}`);
   assert.deepEqual(t.calls, []);
-  assert.equal(ledger.readAll()[0].status, "blocked");
+  assert.equal(visibleRows()[0].status, "blocked");
   assert.equal(ledger.spentTodayUsd(), 0);
 });
 
@@ -455,7 +458,7 @@ test("an allow-list refuses a query-only ask before anything is sent", async () 
   assert.ok(err instanceof purse.BudgetError, `expected BudgetError, got ${err.name}: ${err.message}`);
   assert.match(err.message, /PURSE_ALLOWED_INTENTS/);
   assert.deepEqual(t.calls, [], "nothing may be sent, not even the unpaid challenge probe");
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
   assert.equal(rows[0].query, "what is the bitcoin price right now?");
@@ -581,7 +584,7 @@ test("escrow guard blocks before anything is signed", async () => {
   assert.ok(err instanceof purse.BudgetError, `expected BudgetError, got ${err.name}`);
   assert.match(err.message, /per-call cap/);
   assert.deepEqual(t.calls, ["unpaid"], "the signed retry must never leave");
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
 });
@@ -608,9 +611,9 @@ test("escrow rail refuses a zero price: nothing is signed, nothing is spend", as
 
   const err = await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", params: { symbol: "BTC" }, why: "zero-price probe" }));
 
-  assert.ok(err instanceof purse.BudgetError, `expected BudgetError, got ${err.name}: ${err.message}`);
+  assert.ok(err instanceof purse.PolicyError, `expected PolicyError, got ${err.name}: ${err.message}`);
   assert.deepEqual(t.calls, ["unpaid"], "no signed retry may leave the wallet");
-  assert.equal(ledger.readAll()[0].status, "blocked");
+  assert.equal(visibleRows()[0].status, "blocked");
 });
 
 test("an x402 challenge with no amount never gets a signed retry", async () => {
@@ -629,7 +632,7 @@ test("an x402 challenge with no amount never gets a signed retry", async () => {
   await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", params: { symbol: "BTC" }, why: "unpriced challenge probe" }));
 
   assert.deepEqual(t.calls, ["unpaid"], "an unreadable price must fail closed");
-  const row = ledger.readAll()[0];
+  const row = visibleRows()[0];
   assert.ok(row.status === "blocked" || row.status === "failed", `expected blocked or failed, got ${row.status}`);
 });
 
@@ -642,7 +645,7 @@ test("a signing failure after guard approval is 'failed', never a spend", async 
   try {
     const err = await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", params: { symbol: "BTC" }, why: "unconfigured wallet probe" }));
     assert.ok(!(err instanceof purse.PaidFailureError), `nothing was signed, so PaidFailureError is wrong: ${err.message}`);
-    const row = ledger.readAll()[0];
+    const row = visibleRows()[0];
     assert.equal(row.status, "failed", `expected failed, got ${row.status}: ${row.reason}`);
     assert.equal(row.cost_usd, undefined);
     assert.deepEqual(t.calls, ["unpaid"]);
@@ -681,16 +684,16 @@ test("an escrow template with an unfilled placeholder is never signed", async ()
 
   const err = await catchErr(purse.ask({ intent: "CRYPTO_PRICE_USD", params: { symbol: "BTC" }, why: "template probe" }));
 
-  assert.match(err.message, /placeholder/i);
+  assert.match(err.message, /exact Telegraph payment template|placeholder/i);
   assert.deepEqual(calls, ["unpaid"], "the template must be rejected before signing");
-  assert.equal(ledger.readAll()[0].status, "failed", "nothing was signed, so nothing counts as spend");
+  assert.equal(visibleRows()[0].status, "blocked", "the strict template refusal is a policy block before signing");
 });
 
 test("a corrupt ledger line is skipped, not fatal", () => {
   fs.appendFileSync(config.ledgerPath, JSON.stringify({ ts: ledger.isoNow(), status: "paid", intent: "X", cost_usd: 0.01 }) + "\n");
   fs.appendFileSync(config.ledgerPath, '{"ts":"broken');
   fs.appendFileSync(config.ledgerPath, "\n" + JSON.stringify({ ts: ledger.isoNow(), status: "paid", intent: "Y", cost_usd: 0.02 }) + "\n");
-  assert.equal(ledger.readAll().length, 2);
+  assert.equal(visibleRows().length, 2);
   assert.equal(ledger.spentTodayUsd(), 0.03);
 });
 
@@ -713,7 +716,7 @@ test("two paid failures from a pinned miner quarantine it before anything is sig
   assert.ok(err instanceof purse.QuarantineError, `expected QuarantineError, got ${err.name}: ${err.message}`);
   assert.match(err.message, /miner bad-miner .*quarantined until \d\d:\d\d UTC/);
   assert.equal(t.calls.length, callsBefore, "a quarantined miner must not even be asked for a price");
-  const rows = ledger.readAll();
+  const rows = visibleRows();
   assert.deepEqual(rows.map((r) => r.status), ["failed_paid", "failed_paid", "blocked"]);
   assert.equal(ledger.spentTodayUsd(), 0.02, "the third ask cost nothing");
 });
@@ -724,7 +727,7 @@ test("quarantined auto-route still allows an ask that names a different miner", 
   purse.setPaidTransport(fail.fetch);
   const auto = () => purse.ask({ intent: "WEATHER_CHECK_TEMPERATURE", params: { location: "Lagos" }, why: "weather now" });
   await catchErr(auto()); await catchErr(auto());
-  assert.equal(ledger.readAll()[0].miner_id, "bad-miner", "the failing miner named in the error body is kept");
+  assert.equal(visibleRows()[0].miner_id, "bad-miner", "the failing miner named in the error body is kept");
 
   assert.ok((await catchErr(auto())) instanceof purse.QuarantineError);
 
@@ -745,7 +748,7 @@ test("an operator-quarantined pinned miner is refused before signing", async () 
   assert.ok(err instanceof purse.QuarantineError);
   assert.match(err.message, /PURSE_QUARANTINE_MINERS/);
   assert.deepEqual(t.calls, [], "the miner must not even be asked for a price");
-  const row = ledger.readAll()[0];
+  const row = visibleRows()[0];
   assert.equal(row.status, "blocked");
   assert.match(row.reason || "", /PURSE_QUARANTINE_MINERS/);
 });
@@ -776,7 +779,7 @@ test("an auto-routed answer from an operator-quarantined miner is paid but disca
 
   assert.ok(err instanceof purse.PaidFailureError);
   assert.match(err.message, /discarded/);
-  const row = ledger.readAll().at(-1);
+  const row = visibleRows().at(-1);
   assert.equal(row?.status, "failed_paid");
   assert.equal(row?.miner_id, "7311");
   assert.equal(row?.receipt_hash, "0xbadreceipt");

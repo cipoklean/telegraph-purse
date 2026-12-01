@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { ask, quote, balance, intents, intentSchema, verify, BudgetError, PaidFailureError, PolicyError, QuarantineError } from "./purse.js";
-import { readAll, summary } from "./ledger.js";
+import { readAll, summary, visibleRows } from "./ledger.js";
 
 const server = new McpServer({ name: "telegraph-purse", version: "0.1.0" });
 const out = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }] });
@@ -31,7 +31,7 @@ server.tool("purse_ask", "Buy one answer from the Telegraph network with USDC (e
 });
 server.tool("purse_quote", "Free. See what a Telegraph answer would cost without paying.", askShape, async (a) => out(await quote(a)));
 server.tool("purse_budget", "Free. Spend today vs caps, totals, and per-intent cost and latency.", {}, () => out(summary()));
-server.tool("purse_receipts", "Free. Most recent purchases with signal hash, receipt hash and settlement tx.", { limit: z.number().int().min(1).max(50).default(10) }, ({ limit }) => out(readAll().slice(-limit).reverse()));
+server.tool("purse_receipts", "Free. Most recent purchases with signal hash, receipt hash and settlement tx.", { limit: z.number().int().min(1).max(50).default(10) }, ({ limit }) => out(visibleRows(readAll()).slice(-limit).reverse()));
 server.tool("purse_balance", "Free. USDC balance of the purse wallet on Ethereum Sepolia (Telegraph test USDC).", {}, async () => {
   try { return out(await balance()); } catch (e: unknown) { return err(messageOf(e)); }
 });

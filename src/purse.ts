@@ -1,11 +1,13 @@
 import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { ExactEvmScheme, toClientEvmSigner } from "@x402/evm";
-import { wrapFetchWithEscrow } from "./escrow.js";
+import { wrapFetchWithEscrow, EscrowBlocked } from "./escrow.js";
 import { privateKeyToAccount } from "viem/accounts";
 import { createPublicClient, http, erc20Abi, formatUnits } from "viem";
 import { sepolia } from "viem/chains";
 import { config } from "./config.js";
+import { randomUUID } from "node:crypto";
 import { ledgerUntrustworthy, withLock,  record, spentTodayUsd, spentInWindowUsd, Entry, isoNow, recentPaidFailures } from "./ledger.js";
+import { safeEpoch, safeId, safeText } from "./sanitize.js";
 
 const b64json = (v: string | null) => {
   if (!v) return undefined;
@@ -64,6 +66,10 @@ function signedUsdNow(): number | null { return signedUsd; }
  * approval and signing can never be logged as a spend.
  */
 let approvedUsd: number | null = null;
+/** Escrow amount signed but refused before an x402 fallback; informational only. */
+let refusedEscrowUsd: number | null = null;
+/** Base row of the ask currently inside the serialized buy, used for pre-send reservations. */
+let inFlight: Entry | null = null;
 
 /**
  * Paid asks share module state (the signed price, the guard's block reason and the cached
@@ -100,7 +106,11 @@ const signingTransport: typeof fetch = (input, init) => {
   // lock on a Request that was already used for the unpaid first attempt.
   const headers = new Headers(input instanceof Request ? input.headers : undefined);
   new Headers(init?.headers).forEach((v, k) => headers.set(k, v));
-  if (approvedUsd !== null && (headers.has("x-payment") || headers.has("payment-signature"))) signedUsd = approvedUsd;
+  if (approvedUsd !== null && (headers.has("x-payment") || headers.has("payment-signature"))) {
+    if (!inFlight) throw new Error("a signed payment can only leave inside a purse ask");
+    record({ ...inFlight, ts: isoNow(), status: "pending", cost_usd: approvedUsd, reason: "payment signed and in flight" });
+    signedUsd = approvedUsd;
+  }
   return transport(input, init);
 };
 
@@ -165,14 +175,21 @@ function payFetch(): typeof fetch {
   if (config.scheme === "escrow-only") return esc;
   return async (input: any, init?: any) => {
     const r = await esc(input, init);
+    if (r.status === 402 && signedUsd !== null) refusedEscrowUsd = signedUsd;
     return r.status === 402 ? getPaidFetch()(input, init) : r;
   };
 }
 
-async function withTimeout<T>(f: (s: AbortSignal) => Promise<T>): Promise<T> {
-  const c = new AbortController();
-  const t = setTimeout(() => c.abort(), config.timeoutMs);
-  try { return await f(c.signal); } finally { clearTimeout(t); }
+async function withTimeout<T>(f: (s: AbortSignal) => Promise<T>, c = new AbortController()): Promise<T> {
+  let t: NodeJS.Timeout;
+  const expired = new Promise<never>((_, reject) => {
+    t = setTimeout(() => {
+      const e = new DOMException(`timed out after ${config.timeoutMs} ms`, "AbortError");
+      c.abort(e);
+      reject(e);
+    }, config.timeoutMs);
+  });
+  try { return await Promise.race([f(c.signal), expired]); } finally { clearTimeout(t!); }
 }
 
 export interface AskInput { query?: string; intent?: string; params?: Record<string, unknown>; why?: string; miner?: string }
@@ -234,12 +251,15 @@ export async function ask(i: AskInput) {
   }
   // Serialized in this process, then across processes: the cap check, the signature
   // and the ledger write must be atomic with respect to every other purse process.
-  return serialize(() => withLock(() => buy(i)));
+  return serialize(() => withLock(async () => {
+    try { return await buy(i); } finally { inFlight = null; }
+  }));
 }
 
 async function buy(i: AskInput) {
   signedUsd = null;
   approvedUsd = null;
+  refusedEscrowUsd = null;
   lastBlock = null;
   const badLedger = ledgerUntrustworthy();
   if (badLedger) {
@@ -247,7 +267,8 @@ async function buy(i: AskInput) {
     throw new BudgetError(badLedger);
   }
   const pinnedMiner = minerFor(i);
-  const base: Entry = { ts: isoNow(), status: "failed", intent: i.intent, query: i.query, params: i.params, why: i.why, pinned: !!pinnedMiner, ...(pinnedMiner ? { miner_id: pinnedMiner } : {}) };
+  const base: Entry = { ts: isoNow(), status: "failed", intent: i.intent, query: i.query, params: i.params, why: i.why, pinned: !!pinnedMiner, reservation: randomUUID(), ...(pinnedMiner ? { miner_id: pinnedMiner } : {}) };
+  inFlight = base;
   const t0 = Date.now();
 
   // Quarantine: a miner that keeps settling payments without answering is skipped before anything is signed,
@@ -255,24 +276,38 @@ async function buy(i: AskInput) {
   const quarantined = quarantineReason(i, pinnedMiner);
   if (quarantined) { record({ ...base, status: "blocked", reason: quarantined }); throw new QuarantineError(quarantined); }
 
+  const refused = () => refusedEscrowUsd === null ? {} : { refused_escrow_usd: refusedEscrowUsd };
+  /** Once money may have moved, even the failure to write its final row is itself a paid failure. */
+  const writeSignedRow = (entry: Entry, cost: number) => {
+    try { record(entry); } catch (e: any) {
+      const msg = String(e?.message || e);
+      throw new PaidFailureError(`$${cost} was paid but writing its ledger row failed (${msg}); its pending reservation still counts toward the caps`);
+    }
+  };
+
   /** A payment was signed and the answer never arrived: the money may or may not have settled, but it counts as spent. */
   const paidFailure = (reason: string, settle?: any): never => {
     // Only reached once the guard recorded a signed price, so this is a number.
     const cost = signedUsdNow() as number;
     signedUsd = null;
-    record({ ...base, status: "failed_paid", cost_usd: cost, tx_hash: settle?.transaction, reason, duration_ms: Date.now() - t0 });
+    writeSignedRow({ ...base, status: "failed_paid", cost_usd: cost, tx_hash: safeId(settle?.transaction) || undefined, reason, duration_ms: Date.now() - t0, ...refused() }, cost);
     throw new PaidFailureError(reason);
   };
 
   let res: Response;
+  const conn = new AbortController();
   try {
     res = await withTimeout((signal) => payFetch()(askUrl(i), {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: body(i), signal,
-    }));
+    }), conn);
   } catch (e: any) {
     const msg = String(e?.message || e);
     if (!lastBlock && msg.includes("spendControls")) lastBlock = `price is above the per-call cap $${config.maxPerCallUsd}`;
     if (lastBlock) { const reason = lastBlock; lastBlock = null; signedUsd = null; record({ ...base, status: "blocked", reason }); throw new BudgetError(reason); }
+    if (e instanceof EscrowBlocked) {
+      record({ ...base, status: "blocked", reason: msg });
+      throw new PolicyError(msg);
+    }
     // Past the guard the payment was signed, so an abort means an uncertain settlement, never a free call.
     const signed = signedUsdNow();
     if (signed !== null) {
@@ -287,7 +322,7 @@ async function buy(i: AskInput) {
 
   let text: string;
   try {
-    text = await withTimeout(() => res.text());
+    text = await withTimeout(() => res.text(), conn);
   } catch (e: any) {
     const readError = String(e?.message || e);
     const signed = signedUsdNow();
@@ -297,12 +332,12 @@ async function buy(i: AskInput) {
   }
 
   if (!res.ok) {
-    const reason = `HTTP ${res.status}: ${text.slice(0, 300)}`;
+    const reason = `HTTP ${res.status}: ${safeText(text, 300)}`;
     // The node can settle the payment even when the miner's upstream fails, so a signed payment counts as spent.
     const settle = b64json(res.headers.get("PAYMENT-RESPONSE")) || b64json(res.headers.get("X-PAYMENT-RESPONSE"));
     const signed = signedUsdNow();
     // Keep the failing miner's id when the node names it, so a later ask can see which miner bled.
-    if (!base.miner_id) { try { const m = JSON.parse(text)?.miner_id; if (m != null) base.miner_id = String(m); } catch { /* not JSON */ } }
+    if (!base.miner_id) { try { const m = safeId(JSON.parse(text)?.miner_id); if (m) base.miner_id = m; } catch { /* not JSON */ } }
     if (signed !== null) return paidFailure(`$${signed} was paid but no answer came back. ${reason}`, settle);
     record({ ...base, reason, duration_ms: Date.now() - t0 });
     throw new Error(reason);
@@ -326,16 +361,17 @@ async function buy(i: AskInput) {
   const receiptUsd = receipt?.amount_uusdc !== undefined ? Number(receipt.amount_uusdc) / 1e6 : undefined;
   const entry: Entry = {
     ...base, status: "paid",
-    intent: receipt?.intent || data.intent || i.intent,
-    miner_id: String(data.miner_id ?? receipt?.miner ?? ""), miner_name: data.miner_name,
+    intent: safeId(receipt?.intent) || safeId(data.intent) || i.intent,
+    miner_id: safeId(data.miner_id ?? receipt?.miner), miner_name: data.miner_name === undefined ? undefined : safeText(data.miner_name, 80),
     // Caps must count what the purse signed, never what the node claims back.
     // The node's figure is kept for comparison and a mismatch is flagged.
     cost_usd: signedUsdNow() ?? receiptUsd ?? 0,
     reported_cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : undefined,
     duration_ms: data.duration_ms ?? Date.now() - t0,
-    signal_hash: data.signal_hash, receipt_hash: receipt?.receipt_hash,
-    tx_hash: receipt?.tx_hash || settle?.transaction, epoch_id: receipt?.epoch_id,
-    rail: receipt?.rail, settlement: receipt?.settlement,
+    signal_hash: safeId(data.signal_hash) || undefined, receipt_hash: safeId(receipt?.receipt_hash) || undefined,
+    tx_hash: safeId(receipt?.tx_hash) || safeId(settle?.transaction) || undefined, epoch_id: safeEpoch(receipt?.epoch_id),
+    rail: safeId(receipt?.rail) || undefined, settlement: safeId(receipt?.settlement) || undefined,
+    ...refused(),
   };
   if (entry.reported_cost_usd !== undefined && entry.cost_usd !== undefined && Math.abs(entry.reported_cost_usd - entry.cost_usd) > 0.000001) {
     entry.mismatch = `node reports cost_usd ${entry.reported_cost_usd} but the purse signed ${entry.cost_usd}; the signed price counts`;
@@ -343,10 +379,10 @@ async function buy(i: AskInput) {
   if (entry.intent && entry.miner_id && config.quarantineMiners[entry.intent]?.includes(entry.miner_id)) {
     const reason = `$${entry.cost_usd} was paid but miner ${entry.miner_id} is quarantined for ${entry.intent} by PURSE_QUARANTINE_MINERS, so its answer was discarded`;
     signedUsd = null;
-    record({ ...entry, status: "failed_paid", reason });
+    writeSignedRow({ ...entry, status: "failed_paid", reason }, entry.cost_usd || 0);
     throw new PaidFailureError(reason);
   }
-  record(entry);
+  writeSignedRow(entry, entry.cost_usd || 0);
   signedUsd = null;
   return { result: data.result, routing: data.routing, receipt: entry };
 }
