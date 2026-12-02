@@ -62,7 +62,8 @@ network oversight (objectives 44, 39, 40). Incident triage ranked by business
 impact with SLA-credit verdicts, plus a continuous watch over vendor
 certificates and DNS. First live tick: the canary cert check was VERIFIED by two
 independent miners; the purse's rolling cap blocked one buy for free, in
-production, exactly as designed.
+production, exactly as designed. Both miners' receipts sit in epoch 96 with
+Merkle proofs verified against the block's deliveries root.
 
 **[Chain assurance](usecases/chain-assurance/README.md)** — institutional
 blockchain infrastructure watch (objectives 49, 45, 47). Validator
@@ -167,7 +168,7 @@ and `test/purse.test.ts`:
 | Escrow rail (default since Nov 18) | Live asks settled in epochs 12, 36 and 37, ~400–1,200 ms, no facilitator — [rows](#escrow-rail-nov-1822) |
 | Failure handling | 8 failed-but-settled asks found, recorded as `failed_paid`, credited back to escrow (0.08 USDC) and [reported](reports/telegraph-settlement-report.md). 3 more web searches (miner 302, Nov 18 19:48 UTC) are recorded as `failed_paid` in the ledger but show no Sepolia transfer, so the purse's lifetime total may over-count them by 0.03 USDC |
 | Agent | Hermes v0.22 (v0.23.3 for the price watch) on an Oracle Cloud ARM VM, purse as an MCP server |
-| Tests | 84 offline tests + typecheck in GitHub Actions; no wallet or network needed |
+| Tests | 145 offline tests + typecheck in GitHub Actions; no wallet or network needed |
 
 ---
 
@@ -234,6 +235,7 @@ Ethereum Sepolia  test USDC settlement (tx hash, or epoch + Merkle proof)
 | `scripts/hermes/telegraph-vendor-watch.sh`, `telegraph-chain-watch.sh` | Hermes cron wrappers for the two assurance packs |
 | `usecases/vendor-assurance/` | Objectives 39/40/44: estates, incidents, triage engine, evidence |
 | `usecases/chain-assurance/` | Objectives 45/47/49: validator watch, RPC sweep, evidence |
+| `usecases/demo/terminal-demo.sh` | Supplemental terminal demo: both packs' dry-runs, the Dec 1 live-tick evidence, triage measurement, miner quality report, cron list |
 | `test/watcher.test.ts` | Offline watcher tests: parsing, state machine, verification, notifications and report |
 | `reports/telegraph-settlement-report.md` | Settled-on-failure and chain-mismatch report for Telegraph |
 | `reports/watch-evidence-2026-11-30.md` | Price watch run by Hermes cron: tick output, delivered alert, block proofs, spend report |
@@ -420,7 +422,11 @@ On the default `escrow` rail a `paid` row carries `rail: "escrow"`, `settlement:
 ## Evidence (Season II, testnet)
 Autonomous purchases by a Hermes agent through Telegraph, paid in test USDC on Ethereum Sepolia from wallet `0x51b0228bd9B8BF78CEDB11Cb485BA9F80cCf4655`.
 
-Every row below is matched to its on-chain settlement: the wallet was funded with 5.00 test USDC on Oct 29 by an inbound transfer from a second test wallet (`0x050DE5D76AF708a7Be3FB421247f16b4CE527a28`), not by minting on this wallet. As of Nov 14 the wallet has sent **36 × 0.01 USDC transfers** to `0x3624EB012B5E998BB57B6bE6C9Cfc9c4bc5eb99b` on Sepolia: the 11 from Nov 1, the 24 from Nov 9 (weather proof, demo beats, the two Morning Brief runs, and search-miner probe tests), and one on Nov 11 that has no ledger row. Through Nov 9 the settled ledger rows (paid + failed_paid) matched the transfer count one-to-one. The wallet holds 0.64 USDC plus 0.08 credited to escrow on the payment contract — the eight `failed_paid` asks below.
+Every row below is matched to its on-chain settlement: the wallet was funded with 5.00 test USDC on Oct 29 by an inbound transfer from a second test wallet (`0x050DE5D76AF708a7Be3FB421247f16b4CE527a28`), not by minting on this wallet. As of Nov 14 the wallet has sent **36 × 0.01 USDC transfers** to `0x3624EB012B5E998BB57B6bE6C9Cfc9c4bc5eb99b` on Sepolia: the 11 from Nov 1, the 24 from Nov 9 (weather proof, demo beats, the two Morning Brief runs, and search-miner probe tests), and one on Nov 11 that has no ledger row. Through Nov 9 the settled ledger rows (paid + failed_paid) matched the transfer count one-to-one. The wallet holds 0.64 USDC plus 0.08 credited to escrow on the payment contract — the eight `failed_paid` asks below. Later activity — the Dec 1 probe round
+(30 paid asks, $0.26, all receipted) and the first corroborated live ticks of
+both assurance packs — is documented row by row in
+[usecases/vendor-assurance/evidence/](usecases/vendor-assurance/evidence/) and
+[usecases/chain-assurance/evidence/](usecases/chain-assurance/evidence/).
 
 | Time (UTC) | Intent | Answer | Cost | Settlement |
 |---|---|---|---|---|
