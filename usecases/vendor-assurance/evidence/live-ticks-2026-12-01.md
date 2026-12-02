@@ -2,8 +2,11 @@
 
 Both packs ran their first real ticks this evening. Every buy went through the purse
 (caps enforced — see the DNS row below), every row has a receipt in
-`~/.telegraph-purse/h2-ledger.jsonl`. All of today's rows are in epoch 96, whose
-settlement proof is verified in this file once the epoch closes.
+`~/.telegraph-purse/h2-ledger.jsonl`. All of today's rows are in epoch 96 (window 18:08–21:08 UTC, 598 deliveries).
+**Verified after close:** all four VERIFIED-alert receipts — both vendor canary rows
+(`0xff942337b8f4…`, `0x67572af48d0b…`) and both slashed-validator rows (`0x3b82042fec56…`,
+`0x8f1b065869b7…`) — have Merkle proofs in the epoch 96 block (`GET /v1/blocks/96/deliveries/{receipt_hash}`,
+checked 2026-12-01 ~21:45 UTC).
 
 ## Vendor assurance tick — 20:11 UTC, $0.05 in 5 paid asks
 
