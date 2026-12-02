@@ -7,6 +7,7 @@ live facts from the [Telegraph](https://telegraphprotocol.com) network instead
 of guessing. Built for **Telegraph Hackathon Season II — Apps & Agents,
 Mission 09: Personal Agent**.
 
+- **Demo videos:** [purse core](https://youtu.be/Z6UsmRKs4eY) · [commercial use cases](https://youtu.be/LJH0vzta7Xs) — terminal recordings with voice-over
 - **On-chain proof:** [Evidence table](#evidence-season-ii-testnet) — every row links its Sepolia settlement
 - **Bug report filed with Telegraph:** [reports/telegraph-settlement-report.md](reports/telegraph-settlement-report.md)
 - **Agent policy:** [skills/telegraph-purse/SKILL.md](skills/telegraph-purse/SKILL.md)
