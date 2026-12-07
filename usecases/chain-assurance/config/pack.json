@@ -19,9 +19,29 @@
       "field": "effective_balance",
       "maxSpreadPct": 1,
       "miners": [
+        "6355",
         "1900999023",
         "1900999022",
         "914018"
+      ],
+      "displayScale": 1000000000.0,
+      "displayUnit": "ETH"
+    },
+    {
+      "id": "val-consolidated-206",
+      "type": "decrease",
+      "label": "validator 206 (consolidated 0x02, 314 ETH) effective balance",
+      "intent": "VALIDATOR_PERFORMANCE_VERIFY_GENERAL",
+      "params": {
+        "validator_index": 206
+      },
+      "field": "effective_balance",
+      "badBelow": 300000000000,
+      "maxSpreadPct": 1,
+      "miners": [
+        "6355",
+        "1900999023",
+        "6255"
       ],
       "displayScale": 1000000000.0,
       "displayUnit": "ETH"
@@ -38,6 +58,7 @@
       "badBelow": 32000000000,
       "maxSpreadPct": 1,
       "miners": [
+        "6355",
         "1900999023",
         "1900999022",
         "914018",
@@ -78,6 +99,7 @@
       "thresholdPct": 25,
       "maxSpreadPct": 10,
       "miners": [
+        "6355",
         "914014",
         "730101",
         "7301"
