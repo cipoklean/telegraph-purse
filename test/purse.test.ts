@@ -840,7 +840,7 @@ test("old paid failures fall out of the window and quarantine can be turned off"
 // ---------------------------------------------------------------------------
 
 test("explicit telegraph_ranked refuses a configured pin before any transport", async () => {
-  config.pinMiners = { CRYPTO_PRICE_USD: "6355" } as any;
+  config.pinMiners = { CRYPTO_PRICE_USD: "6355" };
   try {
     const t = makeTransport({ paid: () => json200({ result: "1", cost_usd: 0.05, miner_id: "m" }) });
     purse.setPaidTransport(t.fetch);
@@ -853,7 +853,7 @@ test("explicit telegraph_ranked refuses a configured pin before any transport", 
     );
     assert.equal(t.calls.length, 0, "the refusal must happen before any transport");
   } finally {
-    config.pinMiners = {} as any;
+    config.pinMiners = {};
   }
 });
 
@@ -888,9 +888,9 @@ test("missing price is never a false $0: unknown cost fails closed for reconcili
   // No receipt header at all, no cost in the body, and crucially no signed
   // price in this process — simulate by answering the paid request WITHOUT the
   // x402 wrapper signing (unsigned transport path returning 200 directly).
-  const unsignedFree = async (): Promise<Response> =>
-    json200({ result: "1", miner_id: "m" }); // no cost fields anywhere
-  purse.setPaidTransport(unsignedFree as any);
+  const unsignedFree = (): Promise<Response> => Promise.resolve(
+    json200({ result: "1", miner_id: "m" })); // no cost fields anywhere
+  purse.setPaidTransport(unsignedFree);
   await assert.rejects(
     () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: "unknown cost must reconcile" }),
     (e: any) => {
@@ -908,12 +908,12 @@ test("genuine zero price in a valid receipt IS zero, not unknown", async () => {
   // amount_uusdc "0" is a strict nonnegative safe integer: an established
   // $0.00, never confused with a missing price. (The x402 rail itself refuses
   // to sign zero-price challenges upstream, so this exercises the receipt path.)
-  const unsignedFree = async (): Promise<Response> =>
+  const unsignedFree = (): Promise<Response> => Promise.resolve(
     json200(
       { result: "1", miner_id: "m", signal_hash: "0xs" },
       { "X-TELEGRAPH-RECEIPT": b64({ receipt_hash: "0xz", amount_uusdc: "0" }) }
-    );
-  purse.setPaidTransport(unsignedFree as any);
+    ));
+  purse.setPaidTransport(unsignedFree);
   const out: any = await purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: "genuine zero price test" });
   assert.equal(out.receipt.status, "paid");
   assert.equal(out.receipt.cost_usd, 0, "a genuine zero is recorded as zero");
@@ -923,9 +923,9 @@ test("genuine zero price in a valid receipt IS zero, not unknown", async () => {
 
 test("malformed receipt amounts are unknown, never silently zero or trusted", async () => {
   for (const bad of ["-5000", "1.5", "not-a-number", "9007199254740993", false, [], [0], "0x1", "1e3"] as any[]) {
-    const unsignedFree = async (): Promise<Response> =>
-      json200({ result: "1", miner_id: "m" }, { "X-TELEGRAPH-RECEIPT": b64({ receipt_hash: "0xr", amount_uusdc: bad }) });
-    purse.setPaidTransport(unsignedFree as any);
+    const unsignedFree = (): Promise<Response> => Promise.resolve(
+      json200({ result: "1", miner_id: "m" }, { "X-TELEGRAPH-RECEIPT": b64({ receipt_hash: "0xr", amount_uusdc: bad }) }));
+    purse.setPaidTransport(unsignedFree);
     await assert.rejects(
       () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: `malformed price ${bad}` }),
       /reconciliation is required/,
