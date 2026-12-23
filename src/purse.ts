@@ -192,10 +192,34 @@ async function withTimeout<T>(f: (s: AbortSignal) => Promise<T>, c = new AbortCo
   try { return await Promise.race([f(c.signal), expired]); } finally { clearTimeout(t!); }
 }
 
-export interface AskInput { query?: string; intent?: string; params?: Record<string, unknown>; why?: string; miner?: string }
+export interface AskInput {
+  query?: string;
+  intent?: string;
+  params?: Record<string, unknown>;
+  why?: string;
+  miner?: string;
+  /** Explicit routing contract: ranked forbids any pin, pinned requires one. Omitting it keeps the legacy default (pin when configured/requested, ranked otherwise). */
+  routing?: "telegraph_ranked" | "telegraph_pinned";
+}
 
-/** Auto-routed by default; a miner id or slug pins the call to that miner (still bought through Telegraph). */
-const minerFor = (i: AskInput) => i.miner || (i.intent ? config.pinMiners[i.intent] : undefined);
+/**
+ * Auto-routed by default; a miner id or slug pins the call to that miner (still bought through Telegraph).
+ * An explicit routing mode is a hard contract checked BEFORE any transport:
+ * ranked refuses any configured or requested pin (a pinned call is not a ranked
+ * win), pinned refuses to proceed with no pin to honour.
+ */
+const minerFor = (i: AskInput) => {
+  const pin = i.miner || (i.intent ? config.pinMiners[i.intent] : undefined);
+  if (i.routing === "telegraph_ranked" && pin) {
+    throw new PolicyError(
+      `routing telegraph_ranked conflicts with ${i.miner ? `requested miner '${i.miner}'` : `configured pin '${pin}' for ${i.intent}`}: a pinned call is not a ranked result; drop the pin or ask for telegraph_pinned`
+    );
+  }
+  if (i.routing === "telegraph_pinned" && !pin) {
+    throw new PolicyError("routing telegraph_pinned requires a miner to pin: pass `miner` or configure PURSE_PIN_MINERS");
+  }
+  return pin;
+};
 const askUrl = (i: AskInput) => { const m = minerFor(i); return `${config.nodeUrl}/engine/v1/ask${m ? "/" + encodeURIComponent(m) : ""}`; };
 
 function body(i: AskInput) {
@@ -358,14 +382,48 @@ async function buy(i: AskInput) {
   // that header is the settlement record and the receipt is X-TELEGRAPH-RECEIPT.
   const settle = b64json(res.headers.get("PAYMENT-RESPONSE")) || b64json(res.headers.get("X-PAYMENT-RESPONSE"));
   const receipt = b64json(res.headers.get("X-TELEGRAPH-RECEIPT")) || settle;
-  const receiptUsd = receipt?.amount_uusdc !== undefined ? Number(receipt.amount_uusdc) / 1e6 : undefined;
+  // Only a strict nonnegative safe-integer micro-USDC amount is a valid price;
+  // strings with junk, negatives, floats beyond integer precision or missing
+  // amounts are all UNKNOWN, never silently zero.
+  const amountRaw = receipt?.amount_uusdc;
+  const validReceiptUsd =
+    ((typeof amountRaw === "string" && /^\d+$/.test(amountRaw)) || typeof amountRaw === "number") &&
+    Number.isSafeInteger(Number(amountRaw)) &&
+    Number(amountRaw) >= 0
+      ? Number(amountRaw) / 1e6
+      : undefined;
+  const costUsd = signedUsdNow() ?? validReceiptUsd ?? null;
+  if (costUsd === null) {
+    // The price of this answer cannot be established: nothing was signed and
+    // the receipt carries no valid amount. Fail closed — record that the books
+    // need manual reconciliation rather than writing a false $0 spend.
+    const reason = "the cost of this answer is unknown (no signed price and no valid receipt amount); reconciliation is required — refusing to record a false $0 spend";
+    const unpriced: Entry = {
+      ...base, status: "reconciliation_required",
+      intent: safeId(receipt?.intent) || safeId(data.intent) || i.intent,
+      miner_id: safeId(data.miner_id ?? receipt?.miner),
+      requested_miner: minerFor(i) || undefined,
+      routing: i.routing || (minerFor(i) ? "telegraph_pinned" : "telegraph_ranked"),
+      duration_ms: Date.now() - t0,
+      signal_hash: safeId(data.signal_hash) || undefined, receipt_hash: safeId(receipt?.receipt_hash) || undefined,
+      reason,
+      ...refused(),
+    };
+    try { record(unpriced); } catch { /* ledger failure is surfaced below */ }
+    throw new Error(reason);
+  }
   const entry: Entry = {
     ...base, status: "paid",
     intent: safeId(receipt?.intent) || safeId(data.intent) || i.intent,
     miner_id: safeId(data.miner_id ?? receipt?.miner), miner_name: data.miner_name === undefined ? undefined : safeText(data.miner_name, 80),
+    // The requested pin and the routing mode are part of the receipt: the
+    // actual answering miner stays in miner_id (never the pin), and the two
+    // must never be conflated.
+    requested_miner: minerFor(i) || undefined,
+    routing: i.routing || (minerFor(i) ? "telegraph_pinned" : "telegraph_ranked"),
     // Caps must count what the purse signed, never what the node claims back.
     // The node's figure is kept for comparison and a mismatch is flagged.
-    cost_usd: signedUsdNow() ?? receiptUsd ?? 0,
+    cost_usd: costUsd,
     reported_cost_usd: typeof data.cost_usd === "number" ? data.cost_usd : undefined,
     duration_ms: data.duration_ms ?? Date.now() - t0,
     signal_hash: safeId(data.signal_hash) || undefined, receipt_hash: safeId(receipt?.receipt_hash) || undefined,

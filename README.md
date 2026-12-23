@@ -265,7 +265,10 @@ npm run setup   # builds, makes a burner wallet in .env, mints 5 test USDC if it
 ```
 
 No Sepolia ETH yet? Send the printed address a little from any Sepolia faucet
-and run `npm run setup` again. Paste the printed `purse:` entry under
+and run `npm run setup` again. Then make the one-time escrow deposit —
+`npm run deposit -- 2` — without which the first paid ask fails (the node's
+x402 fallback offers no longer include Ethereum Sepolia). Paste the printed
+`purse:` entry under
 `mcp_servers:` in `~/.hermes/config.yaml`, then:
 
 ```bash

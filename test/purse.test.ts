@@ -834,3 +834,118 @@ test("old paid failures fall out of the window and quarantine can be turned off"
   assert.equal(ledger.recentPaidFailures({ miner: "m" }, 3 * 3600_000).length, 2);
   assert.equal(ledger.recentPaidFailures({ intent: "X" }, 3 * 3600_000).length, 0, "pinned failures never quarantine the auto-route");
 });
+
+// ---------------------------------------------------------------------------
+// Round-3 audit regressions: explicit routing contracts, strict cost truth.
+// ---------------------------------------------------------------------------
+
+test("explicit telegraph_ranked refuses a configured pin before any transport", async () => {
+  config.pinMiners = { CRYPTO_PRICE_USD: "6355" } as any;
+  try {
+    const t = makeTransport({ paid: () => json200({ result: "1", cost_usd: 0.05, miner_id: "m" }) });
+    purse.setPaidTransport(t.fetch);
+    await assert.rejects(
+      () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: { query: "eth" }, why: "routing contract test", routing: "telegraph_ranked" }),
+      (e: any) => {
+        assert.match(String(e.message), /telegraph_ranked conflicts/);
+        return true;
+      }
+    );
+    assert.equal(t.calls.length, 0, "the refusal must happen before any transport");
+  } finally {
+    config.pinMiners = {} as any;
+  }
+});
+
+test("explicit telegraph_ranked refuses a requested miner pin; telegraph_pinned requires a pin", async () => {
+  const t = makeTransport({ paid: () => json200({ result: "1", cost_usd: 0.05, miner_id: "m" }) });
+  purse.setPaidTransport(t.fetch);
+  await assert.rejects(
+    () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: "x", miner: "6355", routing: "telegraph_ranked" }),
+    /telegraph_ranked conflicts/
+  );
+  await assert.rejects(
+    () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: "x", routing: "telegraph_pinned" }),
+    /telegraph_pinned requires a miner/
+  );
+  assert.equal(t.calls.length, 0, "both refusals are pre-transport");
+});
+
+test("explicit telegraph_pinned with a pin records routing and requested_miner distinctly", async () => {
+  const t = makeTransport({
+    amountUusdc: "50000",
+    paid: () => json200({ result: "1", cost_usd: 0.05, miner_id: "actual-answering-miner", signal_hash: "0xsig" }),
+  });
+  purse.setPaidTransport(t.fetch);
+  const out: any = await purse.ask({ intent: "CRYPTO_PRICE_USD", params: { query: "eth" }, why: "pinned receipt test", miner: "6355", routing: "telegraph_pinned" });
+  assert.equal(out.receipt.status, "paid");
+  assert.equal(out.receipt.routing, "telegraph_pinned");
+  assert.equal(out.receipt.requested_miner, "6355");
+  assert.equal(out.receipt.miner_id, "actual-answering-miner", "the actual answering miner is never the pin");
+});
+
+test("missing price is never a false $0: unknown cost fails closed for reconciliation", async () => {
+  // No receipt header at all, no cost in the body, and crucially no signed
+  // price in this process — simulate by answering the paid request WITHOUT the
+  // x402 wrapper signing (unsigned transport path returning 200 directly).
+  const unsignedFree = async (): Promise<Response> =>
+    json200({ result: "1", miner_id: "m" }); // no cost fields anywhere
+  purse.setPaidTransport(unsignedFree as any);
+  await assert.rejects(
+    () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: "unknown cost must reconcile" }),
+    (e: any) => {
+      assert.match(String(e.message), /reconciliation is required/);
+      return true;
+    }
+  );
+  const rows = visibleRows();
+  const rec = rows.find((r: any) => r.status === "reconciliation_required");
+  assert.ok(rec, "a reconciliation_required row must be recorded");
+  assert.equal(rec.cost_usd, undefined, "unknown cost is never written as 0");
+});
+
+test("genuine zero price in a valid receipt IS zero, not unknown", async () => {
+  // amount_uusdc "0" is a strict nonnegative safe integer: an established
+  // $0.00, never confused with a missing price. (The x402 rail itself refuses
+  // to sign zero-price challenges upstream, so this exercises the receipt path.)
+  const unsignedFree = async (): Promise<Response> =>
+    json200(
+      { result: "1", miner_id: "m", signal_hash: "0xs" },
+      { "X-TELEGRAPH-RECEIPT": b64({ receipt_hash: "0xz", amount_uusdc: "0" }) }
+    );
+  purse.setPaidTransport(unsignedFree as any);
+  const out: any = await purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: "genuine zero price test" });
+  assert.equal(out.receipt.status, "paid");
+  assert.equal(out.receipt.cost_usd, 0, "a genuine zero is recorded as zero");
+  const rows = visibleRows();
+  assert.equal(rows.filter((r: any) => r.status === "reconciliation_required").length, 0, "zero is not unknown");
+});
+
+test("malformed receipt amounts are unknown, never silently zero or trusted", async () => {
+  for (const bad of ["-5000", "1.5", "not-a-number", "9007199254740993", false, [], [0], "0x1", "1e3"] as any[]) {
+    const unsignedFree = async (): Promise<Response> =>
+      json200({ result: "1", miner_id: "m" }, { "X-TELEGRAPH-RECEIPT": b64({ receipt_hash: "0xr", amount_uusdc: bad }) });
+    purse.setPaidTransport(unsignedFree as any);
+    await assert.rejects(
+      () => purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: `malformed price ${bad}` }),
+      /reconciliation is required/,
+      `amount ${bad} must be treated as unknown`
+    );
+  }
+});
+
+test("signal_hash and receipt_hash stay distinct fields on the receipt", async () => {
+  const receipt = { receipt_hash: "0xreceipt-hash", rail: "escrow", miner: "302", intent: "CRYPTO_PRICE_USD", amount_uusdc: "50000", epoch_id: 1, settlement: "epoch" };
+  const t = makeTransport({
+    amountUusdc: "50000",
+    paid: () => json200(
+      { result: "1", miner_id: "302", cost_usd: 0.05, signal_hash: "0xsignal-hash" },
+      { "X-TELEGRAPH-RECEIPT": b64(receipt) }
+    ),
+  });
+  purse.setPaidTransport(t.fetch);
+  const out: any = await purse.ask({ intent: "CRYPTO_PRICE_USD", params: {}, why: "hash distinctness test" });
+  assert.equal(out.receipt.signal_hash, "0xsignal-hash");
+  assert.equal(out.receipt.receipt_hash, "0xreceipt-hash");
+  assert.notEqual(out.receipt.signal_hash, out.receipt.receipt_hash);
+});

@@ -48,6 +48,26 @@ if (bal === 0n && eth > 0n) {
   console.log("! No Sepolia ETH for gas. Get a little from any Sepolia faucet, then run npm run setup again.");
 }
 
+// 2b. the escrow rail needs a one-time deposit before the first paid ask
+if (bal > 0n) {
+  const nodeUrl = (env.match(/^TELEGRAPH_NODE_URL=(\S+)/m)?.[1] || "https://devnode.telegraphprotocol.com").replace(/\/$/, "");
+  let deposited: number | null = null;
+  try {
+    const res = await fetch(`${nodeUrl}/v1/ledger/account/${account.address}`, { signal: AbortSignal.timeout(10000) });
+    if (res.ok) {
+      const body = (await res.json()) as { available?: string | number };
+      if (body && body.available !== undefined && body.available !== null) deposited = Number(body.available);
+    }
+  } catch { /* read failed; print the step anyway below */ }
+  if (deposited !== null && deposited > 0) {
+    console.log(`✓ Escrow ledger account funded: ${(deposited / 1e6).toFixed(6)} USDC available`);
+  } else if (deposited !== null) {
+    console.log(`! The escrow rail needs a one-time deposit before the first paid ask (without it asks fail: the node's x402 offers no longer include Ethereum Sepolia). Next step: npm run deposit -- 2`);
+  } else {
+    console.log(`! The escrow rail needs a one-time deposit before the first paid ask. If you have not deposited yet, run: npm run deposit -- 2`);
+  }
+}
+
 // 3. Hermes skill
 const hermesSkills = path.join(os.homedir(), ".hermes", "skills");
 if (fs.existsSync(path.dirname(hermesSkills))) {

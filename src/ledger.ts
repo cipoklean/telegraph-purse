@@ -6,7 +6,7 @@ import { config } from "./config.js";
 
 export interface Entry {
   ts: string;
-  status: "paid" | "blocked" | "failed" | "failed_paid" | "pending";
+  status: "paid" | "blocked" | "failed" | "failed_paid" | "pending" | "reconciliation_required";
   intent?: string;
   query?: string;
   params?: Record<string, unknown>;
@@ -32,6 +32,10 @@ export interface Entry {
   reservation?: string;
   /** Informational: an escrow signature the node refused before x402 succeeded. Not counted as spend. */
   refused_escrow_usd?: number;
+  /** The miner the caller asked to pin, if any. Never the actual answering miner — that is miner_id. */
+  requested_miner?: string;
+  /** The routing contract of the ask: telegraph_pinned or telegraph_ranked. */
+  routing?: "telegraph_ranked" | "telegraph_pinned";
 }
 
 export function record(e: Entry) {
@@ -129,6 +133,7 @@ export function summary() {
     blocked_calls: all.filter((e) => e.status === "blocked").length,
     failed_calls: all.filter((e) => e.status === "failed").length,
     failed_paid_calls: all.filter((e) => e.status === "failed_paid").length,
+    reconciliation_required: all.filter((e) => e.status === "reconciliation_required").length,
     pending_unresolved: pending.length,
     pending_unresolved_usd: +pending.reduce((s, e) => s + Math.max(0, e.cost_usd || 0), 0).toFixed(6),
     total_usd: +all.filter(settled).reduce((s, e) => s + (e.cost_usd || 0), 0).toFixed(6),

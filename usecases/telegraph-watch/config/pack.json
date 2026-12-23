@@ -1,0 +1,85 @@
+{
+  "name": "telegraph-watch",
+  "label": "Telegraph Watch — watch the on-chain and regulatory facts you care about",
+  "state": "~/.telegraph-purse/fleet-watch-state.json",
+  "quietHours": "23:00-07:00",
+  "timezone": "UTC",
+  "cooldownHours": 6,
+  "maxBuysPerTick": 12,
+  "why": "personal on-chain and regulatory watch",
+  "checks": [
+    {
+      "id": "gas-ethereum",
+      "type": "threshold",
+      "label": "Ethereum gas price",
+      "intent": "GAS_PRICE_GENERAL",
+      "params": { "chain": "ethereum" },
+      "field": "gas_price_gwei",
+      "thresholdPct": 25,
+      "maxSpreadPct": 10,
+      "miners": ["6355", "6255", "6220"],
+      "displayUnit": "gwei"
+    },
+    {
+      "id": "wallet-watch",
+      "type": "threshold",
+      "label": "watched wallet native balance (edit to your address)",
+      "intent": "WALLET_BALANCE_CHECK_GENERAL",
+      "params": { "address": "vitalik.eth", "chain": "ethereum" },
+      "field": "balance",
+      "thresholdPct": 2,
+      "maxSpreadPct": 1,
+      "miners": ["6355", "6255", "6220"],
+      "displayUnit": "ETH"
+    },
+    {
+      "id": "tvl-protocol",
+      "type": "threshold",
+      "label": "protocol TVL (edit to your protocol)",
+      "intent": "TVL_LOOKUP_GENERAL",
+      "params": { "protocol": "aave" },
+      "field": "tvl_usd",
+      "thresholdPct": 5,
+      "maxSpreadPct": 5,
+      "miners": ["6355", "6255", "6220"],
+      "displayUnit": "USD"
+    },
+    {
+      "id": "supply-token",
+      "type": "threshold",
+      "label": "token total supply — mint/burn detection (edit to your token)",
+      "intent": "TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL",
+      "params": { "token": "USDC on ethereum" },
+      "field": "total_supply",
+      "thresholdPct": 1,
+      "maxSpreadPct": 1,
+      "miners": ["6355", "6255", "6220"],
+      "displayUnit": "USDC"
+    },
+    {
+      "id": "filings-company",
+      "type": "threshold",
+      "label": "new SEC filings for a company (edit to your ticker)",
+      "intent": "REGULATORY_FILING_MONITOR_GENERAL",
+      "params": { "entity": "Apple Inc", "period": "last 90 days" },
+      "field": "filing_count",
+      "thresholdPct": 1,
+      "maxSpreadPct": 25,
+      "miners": ["6392", "6521", "4867"],
+      "displayUnit": "filings"
+    },
+    {
+      "id": "validator-balance",
+      "type": "decrease",
+      "label": "beacon-chain validator effective balance (edit to your index)",
+      "intent": "VALIDATOR_PERFORMANCE_VERIFY_GENERAL",
+      "params": { "validator_index": 1 },
+      "field": "effective_balance",
+      "badBelow": 32000000000,
+      "maxSpreadPct": 1,
+      "miners": ["6355", "6255", "6220"],
+      "displayScale": 1000000000.0,
+      "displayUnit": "ETH"
+    }
+  ]
+}

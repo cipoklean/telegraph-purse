@@ -18,7 +18,8 @@
     "test": "node --experimental-vm-modules --import tsx/esm --test test/*.test.ts",
     "lint": "eslint .",
     "probe": "tsx src/probe.ts",
-    "setup": "npm run build && node dist/setup.js"
+    "setup": "npm run build && node dist/setup.js",
+    "deposit": "npm run build && node dist/deposit.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
